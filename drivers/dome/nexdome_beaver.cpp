@@ -380,7 +380,12 @@ bool Beaver::ISNewSwitch(const char *dev, const char *name, ISState *states, cha
         /////////////////////////////////////////////
         if (ParkHoldOffSP.isNameMatch(name))
         {
-            ParkHoldOffSP.update(states, names, n);
+            if (!ParkHoldOffSP.update(states, names, n))
+            {
+                ParkHoldOffSP.setState(IPS_ALERT);
+                ParkHoldOffSP.apply();
+                return true;
+            }
             ParkHoldOffSP.setState(rotatorApplyMotorPower(isParked()) ? IPS_OK : IPS_ALERT);
             ParkHoldOffSP.apply();
             saveConfig(ParkHoldOffSP);
@@ -498,7 +503,12 @@ bool Beaver::ISNewNumber(const char *dev, const char *name, double values[], cha
         /////////////////////////////////////////////
         if (MotorPowerNP.isNameMatch(name))
         {
-            MotorPowerNP.update(values, names, n);
+            if (!MotorPowerNP.update(values, names, n))
+            {
+                MotorPowerNP.setState(IPS_ALERT);
+                MotorPowerNP.apply();
+                return true;
+            }
             MotorPowerNP.setState(rotatorApplyMotorPower(isParked()) ? IPS_OK : IPS_ALERT);
             MotorPowerNP.apply();
             saveConfig(MotorPowerNP);
@@ -882,7 +892,12 @@ bool Beaver::rotatorGetAz()
 bool Beaver::Sync(double az)
 {
     uint16_t domeStatus = 0;
-    if (!getDomeStatus(domeStatus) || (domeStatus & DOME_STATUS_ROTATOR_MOVING))
+    if (!getDomeStatus(domeStatus))
+    {
+        LOG_ERROR("Cannot sync, failed to read the rotator status");
+        return false;
+    }
+    if (domeStatus & DOME_STATUS_ROTATOR_MOVING)
     {
         LOG_ERROR("Cannot sync while rotator is moving");
         return false;
@@ -937,6 +952,9 @@ IPState Beaver::Park()
         RotatorStatusTP.apply();
         return IPS_BUSY;
     }
+    // the park did not start, the dome stays unparked
+    if (m_HasMotorPower && !rotatorApplyMotorPower(false))
+        LOG_WARN("Could not restore holding power");
     return IPS_ALERT;
 }
 
@@ -1181,7 +1199,13 @@ bool Beaver::shutterOnLine()
 //////////////////////////////////////////////////////////////////////////////
 bool Beaver::Abort()
 {
-    return abortAll();
+    // an aborted park leaves the dome unparked, so restore its holding power.
+    // While the rotator is still slowing down it is only stored and applies when the motion ends.
+    bool parking = getDomeState() == DOME_PARKING;
+    bool rc = abortAll();
+    if (parking && m_HasMotorPower && !rotatorApplyMotorPower(false))
+        LOG_WARN("Could not restore holding power");
+    return rc;
 }
 
 /////////////////////////////////////////////////////////////////////////////

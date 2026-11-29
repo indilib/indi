@@ -115,6 +115,7 @@ class FakeBeaver
         std::atomic<int> stopPower {0};
         std::atomic<bool> moving {false};
         std::atomic<bool> hasMotorPower {true};
+        std::atomic<bool> parkFails {false};
 
     private:
         static void makeRaw(int fd)
@@ -140,7 +141,7 @@ class FakeBeaver
         {
             const std::string group = word(command, 0), name = word(command, 1), argument = word(command, 2);
             const std::string request = command.substr(1);
-            if (group == "tmc2660" && !hasMotorPower)
+            if ((group == "tmc2660" && !hasMotorPower) || (name == "gopark" && parkFails))
                 return "!error " + request + ":error -134 standard#";
 
             std::string value = "0";
@@ -491,6 +492,55 @@ TEST_F(NexDomeBeaverTest, holdOffDisabledKeepsHoldingWhenParked)
     driver.setSwitch("ROTATOR_PARK_HOLD_OFF", "INDI_DISABLED");
     driver.setSwitch("DOME_PARK", "PARK");
     EXPECT_EQ(beaver.writes(), Commands {"!dome gopark#"});
+}
+
+TEST_F(NexDomeBeaverTest, failedParkRestoresHolding)
+{
+    connect(false, 10);
+    beaver.parkFails = true;
+
+    driver.setSwitch("DOME_PARK", "PARK");
+    EXPECT_FALSE(driver.parked());
+    EXPECT_EQ(beaver.writes(), (Commands {"!tmc2660 setmovepow 100#", "!tmc2660 setstoppow 0#", "!seletek savefs#",
+                                          "!tmc2660 disable#", "!dome gopark#",
+                                          "!tmc2660 setmovepow 100#", "!tmc2660 setstoppow 10#", "!seletek savefs#",
+                                          "!tmc2660 estop#", "!tmc2660 enable#"
+                                         }));
+    EXPECT_EQ(beaver.stopPower, 10);
+}
+
+TEST_F(NexDomeBeaverTest, abortedParkRestoresHolding)
+{
+    connect(false, 10);
+    driver.setSwitch("DOME_PARK", "PARK");
+    beaver.moving = true; // still slowing down when the abort is handled
+    beaver.clearCommands();
+
+    driver.setSwitch("DOME_ABORT_MOTION", "ABORT");
+    EXPECT_FALSE(driver.parked());
+    // Only stored while moving: the controller applies it when the motion ends.
+    EXPECT_EQ(beaver.writes(), (Commands {"!dome abort 1 1 1#", "!tmc2660 setmovepow 100#", "!tmc2660 setstoppow 10#",
+                                          "!seletek savefs#"
+                                         }));
+    EXPECT_EQ(beaver.stopPower, 10);
+}
+
+TEST_F(NexDomeBeaverTest, abortWhileNotParkingKeepsHolding)
+{
+    connect(false, 10);
+
+    driver.setSwitch("DOME_ABORT_MOTION", "ABORT");
+    EXPECT_EQ(beaver.writes(), Commands {"!dome abort 1 1 1#"});
+}
+
+TEST_F(NexDomeBeaverTest, outOfRangePowerIsRejected)
+{
+    connect(false, 10);
+
+    driver.setMotorPower(100, 50);
+    EXPECT_EQ(beaver.writes(), Commands {});
+    EXPECT_EQ(driver.state("ROTATOR_MOTOR_POWER"), IPS_ALERT);
+    EXPECT_EQ(driver.number("ROTATOR_MOTOR_POWER", "MOTOR_STOP_POWER"), 10);
 }
 
 /// Sync
