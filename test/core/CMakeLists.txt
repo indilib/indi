@@ -140,3 +140,13 @@ TARGET_LINK_LIBRARIES(test_indicom_sexagesimal
     ${CMAKE_THREAD_LIBS_INIT}
 )
 ADD_TEST(test_indicom_sexagesimal test_indicom_sexagesimal)
+
+ADD_EXECUTABLE(test_indicom_conversions
+    test_indicom_conversions.cpp
+)
+TARGET_LINK_LIBRARIES(test_indicom_conversions
+    indiclient
+    ${GTEST_BOTH_LIBRARIES}
+    ${CMAKE_THREAD_LIBS_INIT}
+)
+ADD_TEST(test_indicom_conversions test_indicom_conversions)
