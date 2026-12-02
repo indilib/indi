@@ -1458,12 +1458,12 @@ double estimate_field_rotation(double HA, double rate)
 
 double as2rad(double as)
 {
-    return as * M_PI / (60.0*60.0*12.0);
+    return as * M_PI / (60.0 * 60.0 * 180.0);
 }
 
 double rad2as(double rad)
 {
-    return rad * (60.0*60.0*12.0) / M_PI;
+    return rad * (60.0 * 60.0 * 180.0) / M_PI;
 }
 
 double estimate_distance(double parsecs, double parallax_radius)
@@ -1513,7 +1513,7 @@ double calc_photon_flux(double rel_magnitude, double filter_bandwidth, double wa
 
 double calc_rel_magnitude(double photon_flux, double filter_bandwidth, double wavelength, double steradian)
 {
-    return pow(10, 1.0/(photon_flux/(LUMEN(wavelength)*steradian*filter_bandwidth)))/-0.4;
+    return -2.5 * log10(photon_flux / (LUMEN(wavelength) * steradian * filter_bandwidth));
 }
 
 double estimate_absolute_magnitude(double delta_dist, double delta_mag)
