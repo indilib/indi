@@ -273,14 +273,16 @@ bool Beaver::echo()
     }
     std::string resString = result;
     LOGF_DEBUG("Version string returned %s", resString.c_str());
-    std::regex e(R"(.*:\d*:(.*))");
+    // model code and version, e.g. 7:1.1.5 on a Beaver rotator, 0:1.2.0 Caterpillar3mp ... on a Caterpillar
+    std::regex e(R"(.*:(\d*):(.*))");
     std::sregex_iterator iter(resString.begin(), resString.end(), e);
     if (iter == std::sregex_iterator())
     {
         LOGF_ERROR("Unexpected version response: %s", resString.c_str());
         return false;
     }
-    VersionTP[0].setText((*iter)[1]);
+    const bool isBeaverRotator = (*iter)[1] == "7";
+    VersionTP[0].setText((*iter)[2]);
 
     // retrieve the current az from the dome
     if (rotatorGetAz())
@@ -310,8 +312,8 @@ bool Beaver::echo()
     if (!rotatorGetSettings())
         return false;
 
-    // get current rotator motor power (only on controllers with a TMC2660 driver)
-    m_HasMotorPower = rotatorGetMotorPower();
+    // get current rotator motor power (only the Beaver rotator has a TMC2660 driver, never probe other models)
+    m_HasMotorPower = isBeaverRotator && rotatorGetMotorPower();
     // prefer the saved holding power, while parked the controller only reports the parked power
     double savedStopPower = 0;
     if (m_HasMotorPower && IUGetConfigNumber(getDeviceName(), MotorPowerNP.getName(),
