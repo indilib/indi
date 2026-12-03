@@ -202,6 +202,17 @@ static const double MOVE_CEILING_MARGIN_S = 3.0;
 // Every query during the sweep is a sample of the magnet.
 static const int SAMPLE_INTERVAL_MS = 100;
 
+// The unsolicited events that become a log line - drift, lost magnet, motor
+// driver set up again - reach the log at most once in this many seconds per
+// kind; the rest go to the debug level only. The firmware already says each
+// once per episode, but a firmware that broke that promise sent the drift
+// event tens of times a second, and every line logged here is a message the
+// client handles on its main thread: Ekos ran at 100% CPU and froze, guiding
+// and capture with it. The log is advice for a person, and a minute between
+// two equal pieces of advice loses nothing; the guard does not trust the
+// other end of the cable to keep its promise.
+static const double EVENT_LOG_INTERVAL_S = 60.0;
+
 static std::unique_ptr<Wheelly> device(new Wheelly());
 
 static double now_s()
@@ -672,31 +683,34 @@ void Wheelly::handle_unsolicited_line(const std::string &line)
     {
         const Fields c = split_fields(line);
         const auto reason = c.find(F_REASON);
-        if (reason != c.end()
-                && reason->second == V_RESET)
+        const bool reset = reason != c.end() && reason->second == V_RESET;
+        if (!event_may_log(reset ? "driver reset" : "driver powered")) return;
+        if (reset)
             LOG_WARN("The motor driver had lost its settings - the 12 V dropped and came back - and has been set up again before moving.");
         // THE MOTOR DRIVER SET UP AGAIN by the firmware (the `! driver` event):
         // its settings live on the 12 V, not on the USB.
         else LOG_INFO("The motor driver got its 12 V after the wheel had started, and has been set up now.");
     }
 
-    if (name == EV_SENSOR && !m_magnet_lost)
+    if (name == EV_SENSOR && !m_magnet_lost && event_may_log(name))
     {
         m_magnet_lost = true;
         LOG_ERROR("The sensor no longer detects the magnet. This is serious: check the sensor wiring before imaging further.");
     }
 
     // The wheel moved on its own, at rest. The firmware says so once per
-    // episode, so there is no need to limit the frequency here: what happened
-    // is said and THE REMEDY IS SUGGESTED, which is the reason the event
-    // exists: holding at rest is exactly the thing that is missing. This is
+    // episode, and the log takes at most one a minute anyway
+    // (EVENT_LOG_INTERVAL_S): a firmware without the episode's hysteresis sent
+    // it tens of times a second from a wheel resting on the threshold. What
+    // happened is said and THE REMEDY IS SUGGESTED, which is the reason the
+    // event exists: holding at rest is exactly the thing that is missing. This is
     // the ONLY advice about holding: the detent is always removed, and a "no
     // detent and no holding current" warning would sound at every connection.
     //
     // The suggestion changes if holding is ALREADY on: telling "turn it on" to
     // someone who has already turned it on is advice that makes one lose trust
     // in all the others.
-    if (name == EV_DRIFT)
+    if (name == EV_DRIFT && event_may_log(name))
     {
         const Fields c = split_fields(line);
         char deviation[16];
@@ -720,6 +734,24 @@ void Wheelly::handle_unsolicited_line(const std::string &line)
             {deviation, std::to_string(RECOMMENDED_HOLD_MA)}).c_str());
         }
     }
+}
+
+bool Wheelly::event_may_log(const std::string &kind)
+{
+    const double now = now_s();
+    const auto last = m_event_logged_at.find(kind);
+    if (last != m_event_logged_at.end() && now - last->second < EVENT_LOG_INTERVAL_S)
+    {
+        m_event_held_back[kind]++;
+        return false;
+    }
+    int &held_back = m_event_held_back[kind];
+    if (held_back > 0)
+        LOGF_DEBUG("%d '%s' events were held back from the log since the last one shown.",
+                   held_back, kind.c_str());
+    held_back = 0;
+    m_event_logged_at[kind] = now;
+    return true;
 }
 
 void Wheelly::collect_unsolicited()
