@@ -1,9 +1,14 @@
 /*
-    Regression tests for the Wheelly filter wheel driver: the events the wheel sends unasked must not flood the
-    client. The firmware reports a drift at rest, a lost magnet and a motor driver set up again; the driver turned
-    every one into a log message. A firmware that sent the drift event 30-100 times a second, from a wheel resting
-    on the alarm threshold, froze Ekos after some 16,000 messages. Each kind now reaches the log at most once a
-    minute.
+    Regression tests for the Wheelly filter wheel driver.
+
+    The events the wheel sends unasked must not flood the client. The firmware reports a drift at rest, a lost
+    magnet and a motor driver set up again; the driver turned every one into a log message. A firmware that sent
+    the drift event 30-100 times a second, from a wheel resting on the alarm threshold, froze Ekos after some
+    16,000 messages. Each kind now reaches the log at most once a minute.
+
+    A verdict is said with the error it was judged on. The firmware judges a filter change on the mean of several
+    readings and sends that error with the verdict; the driver said instead the error of the status line read
+    afterwards, one reading a sensor step off, and near the good tolerance the message contradicted the verdict.
 
     The driver talks to a fake Wheelly on a pseudo terminal. Its replies and events are those of the Wheelly
     firmware, protocol 2, as the protocol header (wheelly_protocol.h) defines them, copied from the firmware
@@ -83,6 +88,13 @@ class FakeWheelly
             queue(event + "\n");
         }
 
+        // What the wheel answers to "status" from now on.
+        void setStatus(const std::string &status)
+        {
+            std::lock_guard<std::mutex> lock(m_Mutex);
+            m_Status = status;
+        }
+
         // The commands received since the last call.
         std::vector<std::string> takeCommands()
         {
@@ -138,6 +150,11 @@ class FakeWheelly
             {
                 std::lock_guard<std::mutex> lock(m_Mutex);
                 m_Commands.push_back(command);
+                if (command == "status" && !m_Status.empty())
+                {
+                    queue(m_Status + "\n");
+                    return;
+                }
             }
 
             // Replies of the Wheelly firmware, protocol 2, to the commands without arguments the driver sends while
@@ -197,6 +214,7 @@ class FakeWheelly
         std::mutex m_OutMutex;
         std::string m_Out;
         std::vector<std::string> m_Commands;
+        std::string m_Status;
 };
 
 class WheellyUnderTest : public Wheelly
@@ -229,6 +247,15 @@ class WheellyUnderTest : public Wheelly
             char *connectionNames[2] = {connect, disconnect};
             ISNewSwitch(getDeviceName(), "CONNECTION", connection, connectionNames, 2);
             return isConnected();
+        }
+
+        // A filter change, as a client asks for it.
+        void selectSlot(int slot)
+        {
+            double value = slot;
+            char element[] = "FILTER_SLOT_VALUE";
+            char *names[1] = {element};
+            ISNewNumber(getDeviceName(), "FILTER_SLOT", &value, names, 1);
         }
 
         // One poll, as the polling timer runs it: the events waiting on the port are read first.
@@ -351,6 +378,39 @@ TEST(WheellyTest, eachKindOfEventIsLimitedOnItsOwn)
     EXPECT_EQ(countContaining(messages, DRIFT_TEXT), 1U);
     EXPECT_EQ(countContaining(messages, DRIVER_RESET_TEXT), 1U) << "Every motor driver reset reached the client";
     EXPECT_EQ(countContaining(messages, MAGNET_TEXT), 1U) << "The lost magnet was hidden by the other events";
+}
+
+// Two filter changes as the reference wheel ended them, with a good tolerance of 0.30: the verdict's mean inside
+// it while the next reading was outside, and the other way round. Each message must say the verdict's error.
+TEST(WheellyTest, verdictIsSaidWithItsOwnError)
+{
+    FakeWheelly wheel;
+    ASSERT_FALSE(wheel.portName().empty());
+    WheellyUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(wheel.portName()));
+    driver.poll();
+
+    PublishedMessages published;
+    driver.selectSlot(3);
+    wheel.sendEvent("! arrived pos=3 err=0.27 retries=0");
+    wheel.setStatus("ok pos=3 angle=144.34 target=144.00 err=0.34 motion=idle retries=0 legs=1 boosts=0 "
+                    "outcome=arrived agc=128 mag=810 md=1 ml=1 mh=0 dir=+");
+    driver.poll();
+
+    driver.selectSlot(4);
+    wheel.sendEvent("! warning pos=4 err=0.31 retries=0");
+    wheel.setStatus("ok pos=4 angle=216.22 target=216.00 err=0.22 motion=idle retries=0 legs=1 boosts=0 "
+                    "outcome=warning agc=128 mag=810 md=1 ml=1 mh=0 dir=+");
+    driver.poll();
+    std::vector<std::string> messages = published.messages();
+
+    EXPECT_EQ(countContaining(messages, "Slot 3 reached, residual error 0.27 deg"), 1U)
+            << "The arrival was said with the next reading's error";
+    EXPECT_EQ(countContaining(messages, "Slot 4 reached but off by 0.31 deg"), 1U)
+            << "The warning was said with the next reading's error";
+    // Control: both changes ended, and nothing else was said about them.
+    EXPECT_EQ(countContaining(messages, "0.34"), 0U);
+    EXPECT_EQ(countContaining(messages, "0.22"), 0U);
 }
 
 int main(int argc, char **argv)

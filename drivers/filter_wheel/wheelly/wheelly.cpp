@@ -667,13 +667,31 @@ void Wheelly::handle_unsolicited_line(const std::string &line)
     LOGF_DEBUG("<- %s", line.c_str());
 
     // The events are there to make the driver react quickly, not to inform:
-    // everything they say is found again in 'status', which is what the driver
-    // decides on. The only one handled apart is the lost magnet, because it is
-    // serious trouble and has to be said when it happens, not at the next question.
+    // what the driver decides on is 'status'. Apart from the events that are
+    // said in the log as they come (below), one number is taken from them:
+    // the error of a verdict, which 'status' does not hold.
     size_t i = 1;
     while (i < line.size() && line[i] == ' ') i++;
     const size_t end = line.find(' ', i);
     const std::string name = line.substr(i, end == std::string::npos ? std::string::npos : end - i);
+
+    // THE VERDICT'S OWN ERROR. The firmware judges a positioning on the mean
+    // of several readings taken after settling, and sends that error with the
+    // verdict. The err of the 'status' read afterwards is ONE reading, which
+    // jitters at rest by a sensor step (0.088 degrees) or more: said with the
+    // verdict, near the good tolerance it contradicted it - "reached, residual
+    // error 0.34" with a good tolerance of 0.30, "off by 0.22, beyond the good
+    // tolerance" for another move. The firmware sends the event before any
+    // reply that shows the verdict, so it is here by the time the move ends.
+    if (name == EV_ARRIVED || name == EV_WARNING || name == EV_FAILED)
+    {
+        const Fields c = split_fields(line);
+        if (c.count(F_ERR))
+        {
+            m_verdict_error = std::fabs(number(c, F_ERR));
+            m_verdict_seen = true;
+        }
+    }
 
     // The motor driver had to be set up again (EV_DRIVER in the protocol):
     // after a power-up in the guide's order - USB, then 12 V - it is the
@@ -734,6 +752,12 @@ void Wheelly::handle_unsolicited_line(const std::string &line)
             {deviation, std::to_string(RECOMMENDED_HOLD_MA)}).c_str());
         }
     }
+}
+
+double Wheelly::verdict_error(const Fields &status) const
+{
+    // the status line's reading only if the event did not come (handle_unsolicited_line)
+    return m_verdict_seen ? m_verdict_error : std::fabs(number(status, F_ERR));
 }
 
 bool Wheelly::event_may_log(const std::string &kind)
@@ -1482,6 +1506,7 @@ bool Wheelly::SelectFilter(int slot)
     FilterSlotNP.apply();
     m_moving = true;
     m_move_start = now_s();
+    m_verdict_seen = false;
     LOGF_DEBUG("%s", fill_in("Moving to slot %1$s.", {std::to_string(slot)}).c_str());
     return true;
 }
@@ -1566,7 +1591,6 @@ void Wheelly::TimerHit()
     const std::string motion = status.count(F_MOTION) ? status.at(F_MOTION) : "";
     const std::string outcome = status.count(F_OUTCOME) ? status.at(F_OUTCOME) : OUTCOME_NONE;
     const int slot = (int)number(status, F_POS);
-    const double error = number(status, F_ERR);
     const int retries = (int)number(status, F_RETRIES);
 
     if (m_jogging)
@@ -1617,7 +1641,7 @@ void Wheelly::TimerHit()
             m_moving = false;
             const std::string which = std::to_string(TargetFilter);
             char deviation[16];
-            snprintf(deviation, sizeof(deviation), "%.2f", std::fabs(error));
+            snprintf(deviation, sizeof(deviation), "%.2f", verdict_error(status));
 
             if (outcome == EV_FAILED)
             {
@@ -2304,6 +2328,7 @@ bool Wheelly::jog_pressed(INDI::PropertySwitch &row, int first,
     m_jogging = true;
     m_jog_row = std::addressof(row);   // PropertySwitch overloads &
     m_move_start = now_s();
+    m_verdict_seen = false;
     row.setState(IPS_BUSY);
     row.apply();
     return true;
@@ -2319,7 +2344,7 @@ void Wheelly::finish_jog(const Fields &status, const std::string &outcome)
     m_jogging = false;
     char angle[16], off[16];
     snprintf(angle, sizeof(angle), "%.2f", number(status, F_ANGLE));
-    snprintf(off, sizeof(off), "%.2f", std::fabs(number(status, F_ERR)));
+    snprintf(off, sizeof(off), "%.2f", verdict_error(status));
     const bool failed = outcome == EV_FAILED;
     if (failed)
     {

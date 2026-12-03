@@ -308,7 +308,7 @@ IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ADD_TEST(test_nexdome_beaver test_nexdome_beaver)
 ENDIF()
 
-# Wheelly filter wheel: unsolicited events reach the log at most once a minute per kind (fake Wheelly on a pty).
+# Wheelly filter wheel: unsolicited events reach the log at most once a minute per kind, and a verdict is said with its own error (fake Wheelly on a pty).
 ADD_EXECUTABLE(test_wheelly
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/filter_wheel/wheelly/wheelly.cpp"
     test_wheelly.cpp
