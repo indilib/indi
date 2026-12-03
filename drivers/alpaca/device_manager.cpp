@@ -28,6 +28,7 @@
 #include "bridges/camera_bridge.h"
 #include "alpaca_client.h"
 #include "indilogger.h"
+#include "indiapi.h"
 
 #include <cstring>
 #include <sstream>
@@ -685,10 +686,19 @@ void DeviceManager::handleManagementRequest(const std::string &endpoint,
     }
     else if (endpoint == "v1/description")
     {
-        // Return server description
+        // Return server description, an AlpacaDescriptionResponse whose Value is an object
+        // (ASCOM Alpaca Management API, GET /management/v1/description)
         json response =
         {
-            {"Value", "INDI Alpaca Server"},
+            {
+                "Value",
+                {
+                    {"ServerName", "INDI Alpaca Server"},
+                    {"Manufacturer", "INDI"},
+                    {"ManufacturerVersion", INDI_VERSION},
+                    {"Location", ""}
+                }
+            },
             {"ClientTransactionID", clientTransactionID},
             {"ServerTransactionID", serverTransactionID},
             {"ErrorNumber", 0},

@@ -227,6 +227,26 @@ TARGET_LINK_LIBRARIES(test_alpaca_telescope
 )
 ADD_TEST(test_alpaca_telescope test_alpaca_telescope)
 
+# indi_alpaca_server Management API replies, checked against the ASCOM Alpaca Management API.
+ADD_EXECUTABLE(test_alpaca_server_management
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/alpaca/device_manager.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/alpaca/alpaca_client.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/alpaca/bridges/telescope_bridge_base.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/alpaca/bridges/telescope_bridge_handlers.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/alpaca/bridges/camera_bridge_base.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/alpaca/bridges/camera_bridge_handlers.cpp"
+    test_alpaca_server_management.cpp
+)
+TARGET_INCLUDE_DIRECTORIES(test_alpaca_server_management PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/alpaca")
+TARGET_LINK_LIBRARIES(test_alpaca_server_management
+    indidriver
+    indiclient
+    ${HTTPLIB_LIBRARY}
+    ${GTEST_BOTH_LIBRARIES}
+    ${CMAKE_THREAD_LIBS_INIT}
+)
+ADD_TEST(test_alpaca_server_management test_alpaca_server_management)
+
 # The EFA test emulates the RTS/CTS lines on a pseudo terminal through Linux ioctl calls.
 IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ADD_EXECUTABLE(test_planewave_efa
