@@ -432,7 +432,7 @@
         </device>
         <device label="Pegasus FalconV2" manufacturer="Pegasus Astro">
             <driver name="Pegasus FalconV2">indi_falconv2_rotator</driver>
-            <version>1.1</version>
+            <version>1.2</version>
         </device>
         <device label="Rotator Simulator" manufacturer="Simulator">
             <driver name="Rotator Simulator">indi_simulator_rotator</driver>
@@ -582,7 +582,7 @@
         </device>
         <device label="Pegasus FocusCube3" manufacturer="Pegasus Astro">
             <driver name="Pegasus FocusCube3">indi_pegasus_focuscube3</driver>
-            <version>1.1</version>
+            <version>1.2</version>
         </device>
         <device label="Pegasus ProdigyMF" manufacturer="Pegasus Astro">
             <driver name="Pegasus MMC-7000AH">indi_pegasus_prodigyMF</driver>
@@ -918,7 +918,7 @@
         </device>
         <device label="Avalon UPAS" manufacturer="Avalon Instruments">
             <driver name="Avalon UPAS">indi_avalon_upas</driver>
-            <version>1.0</version>
+            <version>1.2</version>
         </device>
         <device label="OAPA" manufacturer="MBAstro">
             <driver name="OAPA">indi_oapa</driver>
