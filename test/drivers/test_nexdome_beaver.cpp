@@ -11,8 +11,10 @@
         !tmc2660 estop#         -> !tmc2660 estop:0#
         !tmc2660 enable#        -> !tmc2660 enable:1047680#  (TMC2660 status word)
         !error dome getshutterbatvoltage:error -134 standard#  (error reply format)
-    A controller without the tmc2660 command group (the Caterpillar shares this driver) is assumed to answer those
-    commands with an error reply in the same format.
+    The Caterpillar shares this driver. Lunatico's Caterpillar ASCOM driver reads the model code from tversion
+    (7 Beaver rotator, 0 Caterpillar family), e.g. !seletek tversion:0:1.2.0 Caterpillar3mp LOCo3mp 1.2.0 None Mode=Rot#
+    The driver must never send it a tmc2660 command. A Beaver without the tmc2660 command group is assumed to answer
+    those commands with an error reply in the same format.
 
     The controller applies its holding power only when a motion ends. The driver applies it at once when the
     rotator is idle (disable for 0, estop then enable otherwise). Connecting and loading the configuration must
@@ -116,6 +118,14 @@ class FakeBeaver
         std::atomic<bool> moving {false};
         std::atomic<bool> hasMotorPower {true};
         std::atomic<bool> parkFails {false};
+        std::string version {"7:1.1.5"}; // set before connecting
+
+        // Every command received, in order.
+        std::vector<std::string> commands()
+        {
+            std::lock_guard<std::mutex> lock(m_Mutex);
+            return m_Commands;
+        }
 
     private:
         static void makeRaw(int fd)
@@ -146,7 +156,7 @@ class FakeBeaver
 
             std::string value = "0";
             if (name == "tversion")
-                value = "7:1.1.5";
+                value = version;
             else if (name == "getaz" || name == "gethome" || name == "getpark")
                 value = "0.000000";
             else if (name == "getmaxspeed")
@@ -420,6 +430,21 @@ TEST_F(NexDomeBeaverTest, controllerWithoutMotorPowerHidesTheProperties)
     EXPECT_FALSE(driver.defines("ROTATOR_PARK_HOLD_OFF"));
 
     driver.setSwitch("DOME_PARK", "PARK");
+    EXPECT_EQ(beaver.writes(), Commands {"!dome gopark#"});
+}
+
+TEST_F(NexDomeBeaverTest, caterpillarNeverReceivesTmc2660Commands)
+{
+    beaver.version = "0:1.2.0 Caterpillar3mp LOCo3mp 1.2.0 None Mode=Rot";
+    prepare(false);
+    ASSERT_TRUE(driver.connectTo(beaver.port()));
+    driver.loadConfiguration();
+    driver.setSwitch("DOME_PARK", "PARK");
+
+    EXPECT_FALSE(driver.defines("ROTATOR_MOTOR_POWER"));
+    EXPECT_FALSE(driver.defines("ROTATOR_PARK_HOLD_OFF"));
+    for (const auto &command : beaver.commands())
+        EXPECT_NE(command.rfind("!tmc2660 ", 0), 0u) << command;
     EXPECT_EQ(beaver.writes(), Commands {"!dome gopark#"});
 }
 
