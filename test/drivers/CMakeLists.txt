@@ -161,6 +161,17 @@ TARGET_LINK_LIBRARIES(test_mount_coordinates
 )
 ADD_TEST(test_mount_coordinates test_mount_coordinates)
 
+ADD_EXECUTABLE(test_pmc8_coords
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/pmc8driver.cpp"
+    test_pmc8_coords.cpp
+)
+TARGET_LINK_LIBRARIES(test_pmc8_coords
+    indidriver
+    ${GTEST_BOTH_LIBRARIES}
+    ${CMAKE_THREAD_LIBS_INIT}
+)
+ADD_TEST(test_pmc8_coords test_pmc8_coords)
+
 # Excalibur handshake against fake devices on pseudo terminals (openpty).
 IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ADD_EXECUTABLE(test_excalibur
