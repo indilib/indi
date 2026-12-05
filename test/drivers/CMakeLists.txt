@@ -227,6 +227,26 @@ TARGET_LINK_LIBRARIES(test_alpaca_telescope
 )
 ADD_TEST(test_alpaca_telescope test_alpaca_telescope)
 
+# indi_alpaca_server Management API replies, checked against the ASCOM Alpaca Management API.
+ADD_EXECUTABLE(test_alpaca_server_management
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/alpaca/device_manager.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/alpaca/alpaca_client.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/alpaca/bridges/telescope_bridge_base.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/alpaca/bridges/telescope_bridge_handlers.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/alpaca/bridges/camera_bridge_base.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/alpaca/bridges/camera_bridge_handlers.cpp"
+    test_alpaca_server_management.cpp
+)
+TARGET_INCLUDE_DIRECTORIES(test_alpaca_server_management PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/alpaca")
+TARGET_LINK_LIBRARIES(test_alpaca_server_management
+    indidriver
+    indiclient
+    ${HTTPLIB_LIBRARY}
+    ${GTEST_BOTH_LIBRARIES}
+    ${CMAKE_THREAD_LIBS_INIT}
+)
+ADD_TEST(test_alpaca_server_management test_alpaca_server_management)
+
 ADD_EXECUTABLE(test_avalon_upas
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/auxiliary/avalon_upas.cpp"
     test_avalon_upas.cpp
@@ -267,4 +287,35 @@ IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         ${CMAKE_THREAD_LIBS_INIT}
     )
     ADD_TEST(test_wanderer_eta test_wanderer_eta)
+ENDIF()
+
+# PrimaLuceLab Esatto and Esatto Arco against a fake device on a pseudo terminal (openpty).
+ADD_EXECUTABLE(test_primaluca_esatto_arco
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/focuser/primalucacommandset.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/focuser/esatto.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/focuser/esattoarco.cpp"
+    test_primaluca_esatto_arco.cpp
+)
+TARGET_LINK_LIBRARIES(test_primaluca_esatto_arco
+    indidriver
+    util
+    ${JSONLIB}
+    ${GTEST_BOTH_LIBRARIES}
+    ${CMAKE_THREAD_LIBS_INIT}
+)
+ADD_TEST(test_primaluca_esatto_arco test_primaluca_esatto_arco)
+
+# NexDome Beaver sync and motor power against a fake controller on a pseudo terminal (openpty).
+IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    ADD_EXECUTABLE(test_nexdome_beaver
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/dome/nexdome_beaver.cpp"
+        test_nexdome_beaver.cpp
+    )
+    TARGET_LINK_LIBRARIES(test_nexdome_beaver
+        indidriver
+        util
+        ${GTEST_BOTH_LIBRARIES}
+        ${CMAKE_THREAD_LIBS_INIT}
+    )
+    ADD_TEST(test_nexdome_beaver test_nexdome_beaver)
 ENDIF()

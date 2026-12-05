@@ -38,7 +38,7 @@ std::unique_ptr<INDIAlpacaServer> indiAlpacaServer(new INDIAlpacaServer());
 
 INDIAlpacaServer::INDIAlpacaServer()
 {
-    setVersion(1, 0);
+    setVersion(1, 1);
 }
 
 INDIAlpacaServer::~INDIAlpacaServer()
