@@ -26,6 +26,7 @@
 #include "bridges/device_bridge.h"
 #include "bridges/telescope_bridge.h"
 #include "bridges/camera_bridge.h"
+#include "bridges/focuser_bridge.h"
 #include "alpaca_client.h"
 #include "indilogger.h"
 #include "indiapi.h"
@@ -231,6 +232,8 @@ std::vector<std::string> DeviceManager::getAlpacaDeviceTypes(uint32_t interface)
         deviceTypes.push_back("telescope");
     if (interface & INDI::BaseDevice::CCD_INTERFACE)
         deviceTypes.push_back("camera");
+    if (interface & INDI::BaseDevice::FOCUSER_INTERFACE)
+        deviceTypes.push_back("focuser");
     // Add more device types here as they are implemented
     // if (interface & INDI::BaseDevice::DOME_INTERFACE)
     //     deviceTypes.push_back("dome");
@@ -253,6 +256,12 @@ std::unique_ptr<IDeviceBridge> DeviceManager::createBridge(INDI::BaseDevice devi
         DEBUGFDEVICE("INDI Alpaca Server", INDI::Logger::DBG_SESSION, "Creating camera bridge for device %s",
                      device.getDeviceName());
         return std::make_unique<CameraBridge>(device, deviceNumber);
+    }
+    else if (deviceType == "focuser")
+    {
+        DEBUGFDEVICE("INDI Alpaca Server", INDI::Logger::DBG_SESSION, "Creating focuser bridge for device %s",
+                     device.getDeviceName());
+        return std::make_unique<FocuserBridge>(device, deviceNumber);
     }
     // Add more device types here as they are implemented
     // else if (deviceType == "dome")

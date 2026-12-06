@@ -90,7 +90,7 @@ class DeviceManager
         static void parseFormUrlEncodedBody(const std::string &body, std::map<std::string, std::string> &params);
 
     private:
-        // Alpaca device types ("telescope", "camera") for every supported interface of an INDI driver,
+        // Alpaca device types ("telescope", "camera", "focuser") for every supported interface of an INDI driver,
         // empty if none is supported. A device such as a mount with a focuser has one per interface.
         static std::vector<std::string> getAlpacaDeviceTypes(uint32_t interface);
 

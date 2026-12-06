@@ -247,6 +247,7 @@ ADD_EXECUTABLE(test_alpaca_bridge
     "${ALPACA_BRIDGE_DIR}/bridges/telescope_bridge_handlers.cpp"
     "${ALPACA_BRIDGE_DIR}/bridges/camera_bridge_base.cpp"
     "${ALPACA_BRIDGE_DIR}/bridges/camera_bridge_handlers.cpp"
+    "${ALPACA_BRIDGE_DIR}/bridges/focuser_bridge.cpp"
     test_alpaca_bridge.cpp
 )
 TARGET_INCLUDE_DIRECTORIES(test_alpaca_bridge PRIVATE "${ALPACA_BRIDGE_DIR}")
@@ -267,6 +268,7 @@ ADD_EXECUTABLE(test_alpaca_server_management
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/alpaca/bridges/telescope_bridge_handlers.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/alpaca/bridges/camera_bridge_base.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/alpaca/bridges/camera_bridge_handlers.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/alpaca/bridges/focuser_bridge.cpp"
     test_alpaca_server_management.cpp
 )
 TARGET_INCLUDE_DIRECTORIES(test_alpaca_server_management PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/alpaca")
