@@ -1387,8 +1387,9 @@ bool AstroTrac::sendCommand(const char *cmd, char *res, int cmd_len, int res_len
 {
     int nbytes_written = 0, nbytes_read = 0, rc = -1;
 
+    // With the default res_len of -1, the reply is up to DRIVER_LEN long, as when reading from the device.
     if (isSimulation())
-        return handleSimulationCommand(cmd, res, cmd_len, res_len);
+        return handleSimulationCommand(cmd, res, cmd_len, res_len > 0 ? res_len : DRIVER_LEN);
 
     tcflush(PortFD, TCIOFLUSH);
 
