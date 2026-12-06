@@ -90,14 +90,15 @@ class DeviceManager
         static void parseFormUrlEncodedBody(const std::string &body, std::map<std::string, std::string> &params);
 
     private:
-        // Alpaca device type ("telescope", "camera") for an INDI driver interface, empty if unsupported
-        static std::string getAlpacaDeviceType(uint32_t interface);
+        // Alpaca device types ("telescope", "camera") for every supported interface of an INDI driver,
+        // empty if none is supported. A device such as a mount with a focuser has one per interface.
+        static std::vector<std::string> getAlpacaDeviceTypes(uint32_t interface);
 
-        // Create a bridge for the device if it has no bridge yet and its interface is known and supported
+        // Create a bridge for each supported interface of the device that has no bridge yet
         void createBridgeIfReady(INDI::BaseDevice device);
 
-        // Create appropriate bridge for device type
-        std::unique_ptr<IDeviceBridge> createBridge(INDI::BaseDevice device, int deviceNumber);
+        // Create the bridge for one Alpaca device type of the device
+        std::unique_ptr<IDeviceBridge> createBridge(INDI::BaseDevice device, const std::string &deviceType, int deviceNumber);
 
         // Route request to appropriate device
         void routeRequest(int deviceNumber, const std::string &deviceType,
@@ -117,7 +118,7 @@ class DeviceManager
         // Maps to track devices and bridges
         std::map<std::string, INDI::BaseDevice> m_Devices;  // INDI device name -> device
         std::map<BridgeKey, std::unique_ptr<IDeviceBridge>> m_Bridges;  // Alpaca device type and number -> bridge
-        std::map<std::string, BridgeKey> m_DeviceNumberMap;  // INDI device name -> Alpaca device type and number
+        std::map<std::string, std::vector<BridgeKey>> m_DeviceNumberMap;  // INDI device name -> its Alpaca devices
 
         // AlpacaClient reference
         std::shared_ptr<AlpacaClient> m_Client;

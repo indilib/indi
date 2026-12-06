@@ -238,6 +238,27 @@ TARGET_LINK_LIBRARIES(test_alpaca_telescope
 )
 ADD_TEST(test_alpaca_telescope test_alpaca_telescope)
 
+# INDI Alpaca Server bridge against a fake INDI server on 127.0.0.1.
+SET(ALPACA_BRIDGE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/alpaca")
+ADD_EXECUTABLE(test_alpaca_bridge
+    "${ALPACA_BRIDGE_DIR}/alpaca_client.cpp"
+    "${ALPACA_BRIDGE_DIR}/device_manager.cpp"
+    "${ALPACA_BRIDGE_DIR}/bridges/telescope_bridge_base.cpp"
+    "${ALPACA_BRIDGE_DIR}/bridges/telescope_bridge_handlers.cpp"
+    "${ALPACA_BRIDGE_DIR}/bridges/camera_bridge_base.cpp"
+    "${ALPACA_BRIDGE_DIR}/bridges/camera_bridge_handlers.cpp"
+    test_alpaca_bridge.cpp
+)
+TARGET_INCLUDE_DIRECTORIES(test_alpaca_bridge PRIVATE "${ALPACA_BRIDGE_DIR}")
+TARGET_LINK_LIBRARIES(test_alpaca_bridge
+    indidriver
+    indiclient
+    ${HTTPLIB_LIBRARY}
+    ${GTEST_BOTH_LIBRARIES}
+    ${CMAKE_THREAD_LIBS_INIT}
+)
+ADD_TEST(test_alpaca_bridge test_alpaca_bridge)
+
 # indi_alpaca_server Management API replies, checked against the ASCOM Alpaca Management API.
 ADD_EXECUTABLE(test_alpaca_server_management
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/alpaca/device_manager.cpp"

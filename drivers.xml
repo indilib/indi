@@ -842,7 +842,7 @@
         </device>
         <device label="INDI Alpaca Server" manufacturer="Alpaca">
             <driver name="INDI Alpaca Server">indi_alpaca_server</driver>
-            <version>1.1</version>
+            <version>1.2</version>
         </device>
         <device label="AstroLink 4 mini II" manufacturer="Astrojolo">
             <driver name="AstroLink 4 mini II">indi_astrolink4mini2</driver>
