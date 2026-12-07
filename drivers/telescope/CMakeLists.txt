@@ -299,3 +299,24 @@ add_executable(indi_mxhd_telescope
 target_link_libraries(indi_mxhd_telescope indidriver)
 
 install(TARGETS indi_mxhd_telescope RUNTIME DESTINATION bin)
+
+# ########## Astrometric ATCS ##############
+# atcs_version.h must not be named config.h. INDI already generates one.
+set(ATCS_VERSION_MAJOR 1)
+set(ATCS_VERSION_MINOR 0)
+configure_file(atcs/atcs_version.h.cmake ${CMAKE_CURRENT_BINARY_DIR}/atcs_version.h)
+
+add_executable(indi_atcs_telescope
+    atcs/atcs_driver.cpp
+    atcs/atcl_atcp.cpp
+    atcs/atcl_format.cpp
+    atcs/atcl_session.cpp
+    atcs/atcl_settings_file.cpp
+    atcs/atcl_transport.cpp)
+
+target_include_directories(indi_atcs_telescope PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/atcs
+    ${CMAKE_CURRENT_BINARY_DIR})
+target_link_libraries(indi_atcs_telescope indidriver)
+
+install(TARGETS indi_atcs_telescope RUNTIME DESTINATION bin)

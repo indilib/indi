@@ -1,0 +1,13 @@
+# Astrometric PrimeTCS-Ui internal FTDI FT-X.
+# Firmware 4.00.103 reports USB id 0403:6015. Other FTDI FT-X devices share
+# this id and will match too; confirm with lsusb.
+#
+# SYMLINK+= adds /dev/atcs and leaves the kernel name (/dev/ttyUSB*) in place.
+# MODE=0666 lets the INDI user open the port. The ModemManager property tells
+# that service to ignore this id; it does not stop ModemManager.
+
+SUBSYSTEM=="usb", ATTR{idVendor}=="0403", ATTR{idProduct}=="6015", \
+    ENV{ID_MM_DEVICE_IGNORE}="1"
+
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6015", \
+    MODE="0666", SYMLINK+="atcs", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
