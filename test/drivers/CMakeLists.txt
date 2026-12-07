@@ -378,14 +378,14 @@ ADD_EXECUTABLE(test_atcs
     test_atcs_align.cpp
     test_atcs_settings_file.cpp
     test_atcs_atcp.cpp
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcs/atcl_format.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcs/atcl_session.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcs/atcl_settings_file.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcs/atcl_transport.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcs/atcl_atcp.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_format.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_session.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_settings_file.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_transport.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_atcp.cpp"
 )
 TARGET_INCLUDE_DIRECTORIES(test_atcs PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcs"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope"
 )
 TARGET_LINK_LIBRARIES(test_atcs
     ${GTEST_BOTH_LIBRARIES}
@@ -394,4 +394,4 @@ TARGET_LINK_LIBRARIES(test_atcs
 ADD_TEST(test_atcs test_atcs)
 ADD_TEST(atcs_forbidden_commands
     python3 "${CMAKE_CURRENT_SOURCE_DIR}/atcs_check_forbidden.py"
-    "${CMAKE_SOURCE_DIR}/drivers/telescope/atcs")
+    "${CMAKE_SOURCE_DIR}/drivers/telescope")

@@ -34,7 +34,12 @@ FORBIDDEN = [
 def main():
     root = Path(sys.argv[1] if len(sys.argv) > 1 else "src")
     bad = []
-    for path in list(root.glob("*.cpp")) + list(root.glob("*.h")):
+    # The sources share drivers/telescope/ with the other mounts. Only the ATCS files are in scope.
+    paths = []
+    for prefix in ("atcl_", "atcs_"):
+        paths.extend(root.glob(prefix + "*.cpp"))
+        paths.extend(root.glob(prefix + "*.h"))
+    for path in paths:
         text = path.read_text()
         for code in FORBIDDEN:
             if f'"{code}"' in text or f"'{code}'" in text:
