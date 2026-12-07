@@ -112,7 +112,7 @@ install(TARGETS indi_rasa_filtercube_wheel RUNTIME DESTINATION bin)
 
 # ############### Wheelly Filter Wheel ################
 set(WHEELLY_VERSION_MAJOR 0)
-set(WHEELLY_VERSION_MINOR 1)
+set(WHEELLY_VERSION_MINOR 2)
 set(WHEELLY_DEVICE_NAME "Wheelly")
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/wheelly/wheelly_config.h.cmake
                ${CMAKE_CURRENT_BINARY_DIR}/wheelly/wheelly_config.h)

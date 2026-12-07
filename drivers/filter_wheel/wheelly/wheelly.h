@@ -118,6 +118,12 @@ class Wheelly : public INDI::FilterWheel
                      std::string *error_for_user = nullptr);
         void collect_unsolicited();          // events that arrived unasked
         void handle_unsolicited_line(const std::string &line);
+        // Whether an unsolicited event of this kind may reach the log now: at
+        // most once every EVENT_LOG_INTERVAL_S (wheelly.cpp says why).
+        bool event_may_log(const std::string &kind);
+        // The error to say with a verdict: the one the verdict's event
+        // carried, else the status line's (wheelly.cpp says why).
+        double verdict_error(const Fields &status) const;
         static Fields split_fields(const std::string &line);
         static double number(const Fields &fields, const char *key, double if_missing = 0.0);
 
@@ -319,6 +325,14 @@ class Wheelly : public INDI::FilterWheel
         double m_move_start {0.0};
         double m_wheel_ceiling_s {0.0};          // 0 = the wheel did not say
         bool m_magnet_lost {false};
+        // When each kind of unsolicited event last reached the log, and how
+        // many of that kind were held back since (event_may_log).
+        std::map<std::string, double> m_event_logged_at;
+        std::map<std::string, int> m_event_held_back;
+        // The err= of this move's verdict event (arrived, warning, failed):
+        // the number the firmware judged on. Forgotten at every go and jog.
+        bool m_verdict_seen {false};
+        double m_verdict_error {0.0};
         // The '#' lines are developer diagnostics and normally end up only in
         // the protocol's debug level. During 'diag', though, they are the
         // content of the answer itself, and have to be shown.
