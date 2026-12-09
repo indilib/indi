@@ -171,7 +171,7 @@
             <driver name="Paramount">indi_paramount_telescope</driver>
             <version>1.1</version>
         </device>
-        <device label="Astrometric ATCS" manufacturer="Astrometric Instruments">
+        <device label="Astrometric ATCS" manufacturer="Astrometric">
             <driver name="Astrometric ATCS">indi_atcs_telescope</driver>
             <version>1.0</version>
         </device>
