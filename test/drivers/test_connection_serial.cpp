@@ -24,16 +24,28 @@
 
 #include <gtest/gtest.h>
 
+#include <cerrno>
 #include <cstdio>
+#include <cstring>
+#include <fcntl.h>
 #include <fstream>
 #include <memory>
 #include <string>
 #include <unistd.h>
 
+#if defined(__APPLE__) || defined(__OpenBSD__) || defined(__NetBSD__)
+#include <util.h>
+#elif defined(__FreeBSD__)
+#include <libutil.h>
+#else
+#include <pty.h>
+#endif
+
 #include "defaultdevice.h"
 #include "indidriver.h"
 #include "indilogger.h"
 #include "connectionplugins/connectionserial.h"
+#include "connectionplugins/connectiontcp.h"
 
 namespace
 {
@@ -187,6 +199,249 @@ TEST_F(SerialConfigTest, SavingOverCurrentLayoutConfig)
     ASSERT_TRUE(device->ISNewSwitch(DEVICE_NAME, "DEVICE_BAUD_RATE", states, const_cast<char **>(names), 1));
     ASSERT_TRUE(device->saveConfig(true, "DEVICE_BAUD_RATE"));
     EXPECT_EQ(savedBaudRate(), "2400");
+}
+
+// A pty whose master stays open keeps the slave tty allocated. Exclusive mode
+// set by tty_connect() then survives close() unless it is cleared first, and a
+// connection-mode change must close the serial fd (Disconnect() must not close
+// that same descriptor a second time).
+
+const char *LIFECYCLE_DEVICE = "SerialLifecycleDevice";
+
+class LifecycleDevice : public INDI::DefaultDevice
+{
+    public:
+        LifecycleDevice()
+        {
+            setDeviceName(LIFECYCLE_DEVICE);
+        }
+
+        const char *getDefaultName() override
+        {
+            return LIFECYCLE_DEVICE;
+        }
+
+        bool initProperties() override
+        {
+            INDI::DefaultDevice::initProperties();
+            serial = new Connection::Serial(this);
+            registerConnection(serial);
+            tcp = new Connection::TCP(this);
+            registerConnection(tcp);
+            return true;
+        }
+
+        Connection::Serial *serial {nullptr};
+        Connection::TCP *tcp {nullptr};
+};
+
+class HeldPty
+{
+    public:
+        HeldPty()
+        {
+            char name[128] = {0};
+            if (openpty(&m_Master, &m_Slave, name, nullptr, nullptr) != 0)
+            {
+                m_Master = -1;
+                m_Slave = -1;
+                return;
+            }
+            m_Name = name;
+        }
+
+        ~HeldPty()
+        {
+            if (m_Slave >= 0)
+                close(m_Slave);
+            if (m_Master >= 0)
+                close(m_Master);
+        }
+
+        HeldPty(const HeldPty &) = delete;
+        HeldPty &operator=(const HeldPty &) = delete;
+
+        bool ok() const
+        {
+            return m_Master >= 0 && !m_Name.empty();
+        }
+
+        const char *name() const
+        {
+            return m_Name.c_str();
+        }
+
+    private:
+        int m_Master {-1};
+        int m_Slave {-1};
+        std::string m_Name;
+};
+
+class SerialLifecycleTest : public ::testing::Test
+{
+    protected:
+        void SetUp() override
+        {
+            m_ConfigFile = "/tmp/test_serial_lifecycle_" + std::to_string(getpid()) + "_config.xml";
+            setenv("INDICONFIG", m_ConfigFile.c_str(), 1);
+            removeConfig();
+
+            std::ofstream out(m_ConfigFile);
+            out << "<INDIDriver>\n";
+            out << "<newSwitchVector device='" << LIFECYCLE_DEVICE << "' name='DEVICE_AUTO_SEARCH'>\n";
+            out << "  <oneSwitch name='INDI_ENABLED'>Off</oneSwitch>\n";
+            out << "  <oneSwitch name='INDI_DISABLED'>On</oneSwitch>\n";
+            out << "</newSwitchVector>\n";
+            out << "<newSwitchVector device='" << LIFECYCLE_DEVICE << "' name='CONNECTION_MODE'>\n";
+            out << "  <oneSwitch name='CONNECTION_SERIAL'>On</oneSwitch>\n";
+            out << "  <oneSwitch name='CONNECTION_TCP'>Off</oneSwitch>\n";
+            out << "</newSwitchVector>\n";
+            out << "</INDIDriver>\n";
+        }
+
+        void TearDown() override
+        {
+            removeConfig();
+        }
+
+        void removeConfig()
+        {
+            std::remove(m_ConfigFile.c_str());
+            std::remove((m_ConfigFile + ".default").c_str());
+        }
+
+        std::unique_ptr<LifecycleDevice> start(const char *port)
+        {
+            auto device = std::make_unique<LifecycleDevice>();
+            // ISGetProperties calls initProperties once. Calling it here as well
+            // would register a second serial plugin and leave this pointer on the
+            // one that does not connect.
+            device->ISGetProperties(nullptr);
+
+            char portText[128] = {0};
+            snprintf(portText, sizeof(portText), "%s", port);
+            char *texts[] = {portText};
+            char *names[] = {const_cast<char *>("PORT")};
+            // ISNewText returns false after applying a text with no update callback.
+            device->ISNewText(LIFECYCLE_DEVICE, "DEVICE_PORT", texts, names, 1);
+            EXPECT_STREQ(device->serial->port(), port);
+
+            const char *searchNames[] = {"INDI_DISABLED"};
+            ISState searchStates[] = {ISS_ON};
+            EXPECT_TRUE(device->ISNewSwitch(LIFECYCLE_DEVICE, "DEVICE_AUTO_SEARCH", searchStates,
+                                            const_cast<char **>(searchNames), 1));
+            EXPECT_EQ(device->getSwitch("DEVICE_AUTO_SEARCH").findOnSwitchName(), "INDI_DISABLED");
+            EXPECT_NE(device->tcp, nullptr);
+            return device;
+        }
+
+        // Client connect / disconnect. ISNewSwitch returns true when the property is
+        // accepted, including when the port open itself fails, so the result is the
+        // connection state afterwards.
+        bool connectDevice(LifecycleDevice &device)
+        {
+            const char *names[] = {"CONNECT"};
+            ISState states[] = {ISS_ON};
+            if (!device.ISNewSwitch(LIFECYCLE_DEVICE, "CONNECTION", states, const_cast<char **>(names), 1))
+                return false;
+            return device.isConnected();
+        }
+
+        bool disconnectDevice(LifecycleDevice &device)
+        {
+            const char *names[] = {"DISCONNECT"};
+            ISState states[] = {ISS_ON};
+            if (!device.ISNewSwitch(LIFECYCLE_DEVICE, "CONNECTION", states, const_cast<char **>(names), 1))
+                return false;
+            return !device.isConnected();
+        }
+
+        // Point the active mode at TCP. This calls Serial::Deactivated() and does
+        // not call Disconnect() itself.
+        bool switchToTcp(LifecycleDevice &device)
+        {
+            const char *modeNames[] = {"CONNECTION_TCP"};
+            ISState modeStates[] = {ISS_ON};
+            EXPECT_TRUE(device.ISNewSwitch(LIFECYCLE_DEVICE, "CONNECTION_MODE", modeStates,
+                                           const_cast<char **>(modeNames), 1));
+            return device.getSwitch("CONNECTION_MODE").findOnSwitchName() == "CONNECTION_TCP";
+        }
+
+        std::string m_ConfigFile;
+};
+
+TEST_F(SerialLifecycleTest, ReopenAfterDisconnectWhileSlaveHeld)
+{
+    HeldPty pty;
+    ASSERT_TRUE(pty.ok()) << strerror(errno);
+
+    auto device = start(pty.name());
+    ASSERT_STREQ(device->serial->port(), pty.name());
+    ASSERT_EQ(device->getSwitch("DEVICE_AUTO_SEARCH").findOnSwitchName(), "INDI_DISABLED");
+    ASSERT_TRUE(connectDevice(*device));
+    ASSERT_GT(device->serial->getPortFD(), 0);
+
+    ASSERT_TRUE(disconnectDevice(*device));
+    EXPECT_EQ(device->serial->getPortFD(), -1);
+
+    EXPECT_TRUE(connectDevice(*device)) << strerror(errno);
+    EXPECT_GT(device->serial->getPortFD(), 0);
+    disconnectDevice(*device);
+}
+
+TEST_F(SerialLifecycleTest, DeactivateClosesOpenPort)
+{
+    HeldPty pty;
+    ASSERT_TRUE(pty.ok()) << strerror(errno);
+
+    auto device = start(pty.name());
+    ASSERT_STREQ(device->serial->port(), pty.name());
+    ASSERT_TRUE(connectDevice(*device));
+    const int fd = device->serial->getPortFD();
+    ASSERT_GT(fd, 0);
+    ASSERT_NE(fcntl(fd, F_GETFD), -1);
+
+    ASSERT_TRUE(switchToTcp(*device));
+
+    EXPECT_EQ(device->serial->getPortFD(), -1);
+    errno = 0;
+    EXPECT_EQ(fcntl(fd, F_GETFD), -1);
+    EXPECT_EQ(errno, EBADF);
+
+    // The same process can open the port again while the pty master is held.
+    EXPECT_TRUE(device->serial->Connect()) << strerror(errno);
+    if (device->serial->getPortFD() > 0)
+        device->serial->Disconnect();
+}
+
+TEST_F(SerialLifecycleTest, DisconnectThenDeactivateDoesNotCloseReusedFd)
+{
+    HeldPty pty;
+    ASSERT_TRUE(pty.ok()) << strerror(errno);
+
+    auto device = start(pty.name());
+    ASSERT_STREQ(device->serial->port(), pty.name());
+    ASSERT_TRUE(connectDevice(*device));
+    const int fd = device->serial->getPortFD();
+    ASSERT_GT(fd, 0);
+
+    ASSERT_TRUE(disconnectDevice(*device));
+    ASSERT_EQ(device->serial->getPortFD(), -1);
+    ASSERT_EQ(fcntl(fd, F_GETFD), -1);
+
+    // Occupy the descriptor number Disconnect() just released.
+    const int saved = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    ASSERT_GE(saved, 0);
+    if (saved != fd)
+    {
+        ASSERT_EQ(dup2(saved, fd), fd);
+        ASSERT_EQ(close(saved), 0);
+    }
+
+    ASSERT_TRUE(switchToTcp(*device));
+
+    EXPECT_NE(fcntl(fd, F_GETFD), -1) << strerror(errno);
+    EXPECT_EQ(close(fd), 0);
 }
 
 }
