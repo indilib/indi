@@ -186,8 +186,7 @@ const char *ATCS::getDefaultName()
 
 bool ATCS::initProperties()
 {
-    /* libindi 2.2.5 creates serialConnection and tcpConnection inside
-       Telescope::initProperties. The baud rate and TCP port are set after that call. */
+    /* The baud rate and TCP port are set after the base class creates the connection plugins. */
     setTelescopeConnection(CONNECTION_SERIAL | CONNECTION_TCP);
     SetTelescopeCapability(TELESCOPE_CAN_GOTO | TELESCOPE_CAN_SYNC | TELESCOPE_CAN_PARK | TELESCOPE_CAN_ABORT |
                            TELESCOPE_HAS_TIME | TELESCOPE_HAS_LOCATION | TELESCOPE_HAS_PEC |
@@ -210,13 +209,6 @@ bool ATCS::initProperties()
     {
         HomeSP.setLabel("Find home");
         HomeSP[0].setLabel("Find home");
-    }
-
-    /* The Parking row is Park and Unpark. SET PARK marks the current axes (AMpp). */
-    if (ParkSP.count() >= 2)
-    {
-        ParkSP.resize(3);
-        ParkSP[2].fill("SET_PARK", "SET PARK", ISS_OFF);
     }
 
     setDefaultPollingPeriod(1000);
@@ -272,33 +264,8 @@ bool ATCS::initProperties()
     NetSubnetTP.fill(getDeviceName(), "ATCS_NET_SUBNET", "Subnet", CONNECTION_TAB, IP_RW, 60, IPS_IDLE);
     NetGatewayTP[0].fill("GATEWAY", "Gateway", "0.0.0.0");
     NetGatewayTP.fill(getDeviceName(), "ATCS_NET_GATEWAY", "Gateway", CONNECTION_TAB, IP_RW, 60, IPS_IDLE);
-    NetPasscodeTP[0].fill("PASSCODE", "Passcode", "");
+    NetPasscodeTP[0].fill("PASSCODE", "Passcode (plain text)", "");
     NetPasscodeTP.fill(getDeviceName(), "ATCS_NET_PASSCODE", "ATCP Passcode", CONNECTION_TAB, IP_RW, 60, IPS_IDLE);
-
-    ViewTP[0].fill("VIEW", "View", "");
-    ViewTP.fill(getDeviceName(), "ATCS_VIEW", "View Motion", MOTION_TAB, IP_RO, 60, IPS_IDLE);
-
-    /* A client adds a tab when the first row of that group arrives, so the tab order is the order
-       the rows are sent. The base class sends rows in the order they are registered, starting with
-       Connection (Main Control). View Motion is registered straight after it, and every later row
-       is registered again behind it in its old order, so Motion Control is the second tab. View
-       Motion is never deleted, so the tab keeps its place across a reconnect. Nothing is sent from
-       here: each row goes out once per getProperties, from the base class. */
-    std::vector<INDI::Property> later;
-    bool afterConnection = false;
-    for (const auto &property : *getProperties())
-    {
-        if (afterConnection)
-            later.push_back(property);
-        else if (property.isNameMatch("CONNECTION"))
-            afterConnection = true;
-    }
-    char ignored[MAXRBUF];
-    for (const auto &property : later)
-        removeProperty(property.getName(), ignored);
-    registerProperty(ViewTP);
-    for (const auto &property : later)
-        registerProperty(property);
     return true;
 }
 
@@ -343,6 +310,8 @@ void ATCS::ISGetProperties(const char *dev)
     if (loadedGateway)
         NetGatewayTP[0].setText(atcl::trim(savedGateway).c_str());
     defineProperty(NetPasscodeTP);
+    /* KStars shows this on the row. The value is also written to the driver's config file. */
+    NetPasscodeTP.apply("Stored in plain text in the INDI configuration.");
     defineProperty(NetAddressTP);
     defineProperty(NetSubnetTP);
     defineProperty(NetGatewayTP);
@@ -364,7 +333,7 @@ bool ATCS::updateProperties()
         EstopSP[0].fill("STOP", "KILL ALL MOTION", ISS_OFF);
         /* The title is plain text. KStars elides a title whose raw text, markup included, is wider
            than the label, which breaks the markup and leaves the label blank. The red lamp comes
-           from IPS_ALERT. KStars paints the button face; scripts/kstars-atcs.qss colours it. */
+           from IPS_ALERT. */
         EstopSP.fill(dev, "ATCS_ESTOP", "KILL ALL MOTION", MAIN_CONTROL_TAB, IP_RW, ISR_ATMOST1, 60, IPS_ALERT);
 
         VerifyTextTP[0].fill("TEXT", "Prompt", "");
@@ -445,6 +414,9 @@ bool ATCS::updateProperties()
 
         GuideRateNP[0].fill("RATE", "Guide (\")", "%.3f", 0.1, 7200, 0.1, guideRate_);
         GuideRateNP.fill(dev, "ATCS_GUIDE_RATE", "AG Guide Rate", MOTION_TAB, IP_RW, 60, IPS_IDLE);
+
+        ViewTP[0].fill("VIEW", "View", "");
+        ViewTP.fill(dev, "ATCS_VIEW", "View Motion", MOTION_TAB, IP_RO, 60, IPS_IDLE);
 
         AxialNP[0].fill("X", "Axial X (deg)", "%g", -360, 360, 0, 0);
         AxialNP[1].fill("Y", "Axial Y (deg)", "%g", -360, 360, 0, 0);
@@ -611,6 +583,7 @@ bool ATCS::updateProperties()
         defineProperty(MotorNP);
         defineProperty(VelocityNP);
         defineProperty(GuideRateNP);
+        defineProperty(ViewTP);
         defineProperty(AxialNP);
         defineProperty(PointingTP);
         defineProperty(RefractionNP);
@@ -757,9 +730,7 @@ bool ATCS::updateProperties()
         deleteProperty(MotorNP);
         deleteProperty(VelocityNP);
         deleteProperty(GuideRateNP);
-        /* View Motion stays defined. It holds the Motion Control tab in second place. */
-        ViewTP[0].setText("");
-        ViewTP.apply();
+        deleteProperty(ViewTP);
         deleteProperty(AxialNP);
         deleteProperty(PointingTP);
         deleteProperty(RefractionNP);
@@ -1801,7 +1772,6 @@ void ATCS::warnIfConfigLooksWrong()
 
 bool ATCS::Handshake()
 {
-    /* libindi 2.2.5 stores tcpConnection as a raw Connection::TCP *, not a unique_ptr. */
     if (tcpConnection != nullptr && getActiveConnection() == tcpConnection)
         return handshakeTcp();
 
@@ -1902,6 +1872,15 @@ bool ATCS::handshakeTcp()
 
 void ATCS::shutdownLink()
 {
+    /* A failed ATCP keepalive already knows the socket is dead. Sending the
+       disconnect commands would each wait out the 1 s reply timeout. */
+    if (linkDown_)
+    {
+        manualNs_ = false;
+        manualWe_ = false;
+        found_.valid = false;
+        return;
+    }
     if ((!session_ && !link_) || internal_)
         return;
     execOk(atcl::kKillLeftRight);
@@ -1940,33 +1919,6 @@ void ATCS::restoreFoundSettings()
     found_.valid = false;
 }
 
-void ATCS::releaseSerialExclusive()
-{
-    /* Linux leaves TTY_EXCLUSIVE set until TIOCNXCL. libindi's tty_disconnect only
-       closes the fd, so the next open of this port returns EBUSY. macOS drops the
-       exclusive claim on the last close; clearing it first is harmless there. */
-    if (serialConnection != nullptr && serialConnection->getPortFD() > 0)
-        ioctl(serialConnection->getPortFD(), TIOCNXCL);
-}
-
-void ATCS::releaseOpenPorts()
-{
-    /* libindi's connection-mode switch calls Deactivated() and does not close the fd.
-       A later Disconnect() closes whichever plugin is active, so the serial port stays
-       open under TIOCEXCL and the next USB connect reports it already in use. */
-    if (serialConnection != nullptr && serialConnection->getPortFD() > 0)
-    {
-        LOG_WARN("Closing the serial port left open by a connection-mode change.");
-        releaseSerialExclusive();
-        serialConnection->Disconnect();
-    }
-    if (tcpConnection != nullptr && tcpConnection->getPortFD() > 0)
-    {
-        LOG_WARN("Closing the network socket left open by a connection-mode change.");
-        tcpConnection->Disconnect();
-    }
-}
-
 void ATCS::useControllerAddressForTcp()
 {
     if (tcpConnection == nullptr)
@@ -1996,8 +1948,6 @@ void ATCS::useControllerAddressForTcp()
 
 bool ATCS::Connect()
 {
-    if (!isConnected())
-        releaseOpenPorts();
     if (tcpConnection != nullptr && getActiveConnection() == tcpConnection)
     {
         useControllerAddressForTcp();
@@ -2035,9 +1985,8 @@ bool ATCS::Disconnect()
     transport_.reset();
     seeking_ = false;
     homePhase_ = HomePhase::Idle;
-    releaseSerialExclusive();
     const bool closed = INDI::Telescope::Disconnect();
-    releaseOpenPorts();
+    linkDown_ = false;
     return closed;
 }
 
@@ -2464,7 +2413,7 @@ void ATCS::finishParkIfDone()
     {
         trackRate_ = "Drift";
         SetParked(true);
-        LOG_INFO("Park complete. Alignment behavior differs between the command reference and the user manual (Q9).");
+        LOG_INFO("Park complete.");
         return;
     }
     const auto elapsed = std::chrono::steady_clock::now() - parkSince_;
@@ -2653,8 +2602,10 @@ bool ATCS::ReadScopeStatus()
             if (!useBgup_)
                 LOG_INFO("ATCP keepalive switched to BGup.");
             useBgup_ = true;
-            /* Drop the INDI connection. The next Connect() opens with BGup.
-               Staying up would sit in the serial seek loop, which cannot send it. */
+            /* Drop the INDI connection without talking to the dead socket.
+               The next Connect() opens with BGup. Staying up would sit in the
+               serial seek loop, which cannot send it. */
+            linkDown_ = true;
             Disconnect();
             setConnected(false, IPS_ALERT);
             updateProperties();
@@ -2844,13 +2795,14 @@ bool ATCS::UnPark()
     rememberTrackMode("Sidereal");
     SetParked(false);
     TrackState = SCOPE_TRACKING;
-    LOG_INFO("Unparked with sidereal tracking. This sequence is the user-manual recommendation (Q9).");
+    LOG_INFO("Unparked with sidereal tracking.");
     return true;
 }
 
 bool ATCS::SetCurrentPark()
 {
-    /* The status poll walks AGas slowly. Read it now so SET PARK sees the alignment just finished. */
+    /* The status poll walks AGas slowly. Read it now so PARK_CURRENT sees the alignment just finished.
+       TELESCOPE_PARK_OPTION / PARK_CURRENT calls this. It sends the controller's mark-park command. */
     if (!refreshAlignState())
     {
         LOG_ERROR("Could not read the alignment state (AGas). Park was not marked.");
@@ -2906,8 +2858,39 @@ bool ATCS::applySlewIndex(int index, bool allowUnalignedCap)
     return execOk(atcl::kSetCurrentViewVel, std::to_string(index + 1));
 }
 
+bool ATCS::reportedPecMatches(bool on)
+{
+    std::string current;
+    if (!readText(atcl::kGetPec, current))
+        return false;
+    return isYes(current) == on;
+}
+
+bool ATCS::reportedSlewIndexMatches(int index)
+{
+    std::string slew;
+    if (!readText(atcl::kGetSlew, slew))
+        return false;
+    if (index >= 4)
+        return isYes(slew);
+    if (isYes(slew))
+        return false;
+    std::string current;
+    if (!readText(atcl::kGetCurrentViewVel, current))
+        return false;
+    const auto selected = atcl::parseInteger(current);
+    return selected && *selected == static_cast<long>(index + 1);
+}
+
 bool ATCS::SetSlewRate(int index)
 {
+    /* A config load resends the saved slew rate. Skip the write when the controller
+       already has that slew or view-rate selection. */
+    if (isConfigLoading() && reportedSlewIndexMatches(index))
+    {
+        slewHardware_ = index >= 4 ? "Yes" : "No";
+        return true;
+    }
     const bool ok = applySlewIndex(index, false);
     if (ok)
         slewHardware_ = index >= 4 ? "Yes" : "No";
@@ -2976,7 +2959,7 @@ bool ATCS::MoveNS(INDI_DIR_NS dir, TelescopeMotionCommand command)
     if (!noted)
     {
         noted = true;
-        LOG_INFO("Manual directions follow the user manual: north is +Dec, east is +RA, Mirror swaps left/right, Invert swaps up/down. The command reference says Invert flips left/right (Q13).");
+        LOG_INFO("Manual directions: north is +Dec, east is +RA. Mirror swaps left/right and Invert swaps up/down.");
     }
     return startManual(true, dir == DIRECTION_NORTH);
 }
@@ -3021,7 +3004,7 @@ bool ATCS::SetTrackRate(double raRate, double deRate)
     const double deOff = deRate * 3600.0;
     if (std::fabs(raOff) > 1000000.0 || std::fabs(deOff) > 1000000.0)
     {
-        LOG_ERROR("Custom track offset exceeds ±1,000,000 arcsec/hour from the user manual. The command reference allows up to 25,920,000 (Q10). v1 uses the tighter limit.");
+        LOG_ERROR("Custom track offset exceeds ±1,000,000 arcsec/hour.");
         return false;
     }
     char raBuf[32];
@@ -4189,6 +4172,13 @@ bool ATCS::ISNewSwitch(const char *dev, const char *name, ISState *states, char 
                 setPECState(PEC_OFF);
                 return true;
             }
+            /* A config load resends the saved playback switch. Skip SetPec when the controller matches. */
+            if (isConfigLoading() && reportedPecMatches(on))
+            {
+                pecEnabled_ = on ? "Yes" : "No";
+                setPECState(on ? PEC_ON : PEC_OFF);
+                return true;
+            }
             if (!execOk(atcl::kSetPec, on ? "Yes" : "No"))
             {
                 setPECState(isYes(pecEnabled_) ? PEC_ON : PEC_OFF);
@@ -4197,30 +4187,6 @@ bool ATCS::ISNewSwitch(const char *dev, const char *name, ISState *states, char 
             pecEnabled_ = on ? "Yes" : "No";
             setPECState(on ? PEC_ON : PEC_OFF);
             return true;
-        }
-        if (ParkSP.isNameMatch(name))
-        {
-            bool setPark = false;
-            for (int i = 0; i < n; ++i)
-            {
-                if (names[i] != nullptr && std::strcmp(names[i], "SET_PARK") == 0 && states[i] == ISS_ON)
-                    setPark = true;
-            }
-            if (setPark)
-            {
-                const int previous = ParkSP.findOnSwitchIndex();
-                const bool ok = SetCurrentPark();
-                ParkSP.reset();
-                if (previous == PARK || previous == UNPARK)
-                    ParkSP[previous].setState(ISS_ON);
-                else if (isParked())
-                    ParkSP[PARK].setState(ISS_ON);
-                else
-                    ParkSP[UNPARK].setState(ISS_ON);
-                ParkSP.setState(ok ? IPS_OK : IPS_ALERT);
-                ParkSP.apply();
-                return true;
-            }
         }
     }
     return INDI::Telescope::ISNewSwitch(dev, name, states, names, n);

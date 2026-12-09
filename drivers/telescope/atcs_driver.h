@@ -97,10 +97,10 @@ class ATCS : public INDI::Telescope
         bool writeNetworkText(INDI::PropertyText &tp, char *texts[], char *names[], int n, const char *setter,
                               bool passcode);
         void saveNetworkField(const INDI::PropertyText &tp);
-        void releaseSerialExclusive();
-        void releaseOpenPorts();
         void useControllerAddressForTcp();
         void shutdownLink();
+        bool reportedPecMatches(bool on);
+        bool reportedSlewIndexMatches(int index);
         void restoreFoundSettings();
         ExecResult exec(const char *mnemonic, const std::string &param = {});
         bool execOk(const char *mnemonic, const std::string &param = {});
@@ -189,6 +189,8 @@ class ATCS : public INDI::Telescope
         bool slewOnly_ = false;
         bool gotoHint_ = false;
         bool stopOnDisconnect_ = false;
+        /* Set when the ATCP socket is already dead, so disconnect does not talk to it. */
+        bool linkDown_ = false;
         bool pushTime_ = false;
         bool pushLocation_ = false;
         SyncMode syncMode_ = SyncMode::Auto;
