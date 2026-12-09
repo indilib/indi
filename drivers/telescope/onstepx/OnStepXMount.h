@@ -109,6 +109,9 @@ class OnStepXMount : public INDI::Telescope,
         // Status refresh — sends :Gu# (preferred) or :GU# (fallback)
         bool refreshMountStatus();
 
+        // Names the TELESCOPE_SLEW_RATE entries after each SetTelescopeCapability()
+        void labelSlewRates();
+
         // Track mode mirrored from the firmware (base rate, or Custom when it has
         // RA/Dec rate offsets).
         static int trackModeFor(OnStepXTracking::BaseRate rate);

@@ -75,7 +75,7 @@ COVERED = {
     ":GX95#", ":SX95,0#", ":SX95,1#", ":GX96#", ":SX96,W#", ":SX96,E#", ":SX96,B#", ":SX96,A#",
     ":GX97#", ":GX92#", ":SX92,%.3f#", ":SX99,1#", ":SX98,1#", ":SX98,0#",
     # motion / guiding
-    ":R3#", ":RC#", ":RM#", ":RS#", ":R%d#", ":Mn#", ":Ms#", ":Me#", ":Mw#",
+    ":R3#", ":R4#", ":R5#", ":R6#", ":R7#", ":R8#", ":R9#", ":R%d#", ":Mn#", ":Ms#", ":Me#", ":Mw#",
     ":Qn#", ":Qs#", ":Qe#", ":Qw#", ":Mg%c%u#", ":GX90#",
     # site / time
     ":GtH#", ":GgH#", ":St%c%02d:%02d:%.2f#", ":Sg%.03d:%02d:%.02f#", ":Sv%d#",
@@ -500,7 +500,8 @@ def run_mount(link, res, T):
 
     print("== guiding / manual motion")
     check(link, res, ":GX90#", TEXT)
-    for c in (":R0#", ":R1#", ":R2#", ":R3#", ":RG#", ":RC#", ":RM#", ":RS#", ":R1#"):
+    for c in (":R0#", ":R1#", ":R2#", ":R3#", ":R4#", ":R5#", ":R6#", ":R7#", ":R8#", ":R9#",
+              ":RG#", ":RC#", ":RM#", ":RS#", ":R1#"):
         check(link, res, c, NONE)
     for d in "nsew":
         check(link, res, ":Mg%c%u#" % (d, 100), NONE)

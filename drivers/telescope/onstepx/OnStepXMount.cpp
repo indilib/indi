@@ -28,6 +28,7 @@
 #include "OnStepXVersion.h"
 #include "OnStepXConfig.h"
 #include "OnStepXFormat.h"
+#include "OnStepXSlewRates.h"
 
 #include <indicom.h>
 
@@ -94,7 +95,8 @@ OnStepXMount::OnStepXMount() : INDI::GuiderInterface(this),
         TELESCOPE_HAS_TRACK_RATE  |
         TELESCOPE_CAN_HOME_FIND   |
         TELESCOPE_CAN_HOME_SET,
-        4);   // 4 slew rates
+        OnStepXSlewRates::COUNT);
+    labelSlewRates();
 }
 
 // ---------------------------------------------------------------------------
@@ -120,8 +122,8 @@ bool OnStepXMount::initProperties()
     AddTrackMode("TRACK_KING",     "King");
     AddTrackMode("TRACK_CUSTOM",   "Custom");   // uses TELESCOPE_TRACK_RATE
 
-    // Slew rate labels are set by the base class (inditelescope.cpp) when
-    // SetTelescopeCapability(caps, 4) is called; SetSlewRate() maps them.
+    // Slew rates: SetTelescopeCapability() creates the entries and
+    // labelSlewRates() names them from OnStepXSlewRates.h; SetSlewRate() maps them.
 
     // Limits and home
     m_limits.initProperties();
@@ -336,7 +338,8 @@ bool OnStepXMount::Handshake()
     if (cap.hasMeridianFlips)
         telescopeCaps |= TELESCOPE_CAN_FLIP;
 
-    SetTelescopeCapability(telescopeCaps, 4);
+    SetTelescopeCapability(telescopeCaps, OnStepXSlewRates::COUNT);
+    labelSlewRates();
 
     // TELESCOPE_MOUNT_TYPE defaults to EQ_GEM and is defined after Handshake().
     // INDI has no alt-alt entry, so ALTALT reports as the non-equatorial ALTAZ.
@@ -968,22 +971,27 @@ bool OnStepXMount::applyCustomTrackRate(double raRate, double deRate)
 }
 
 // ---------------------------------------------------------------------------
-// Slew rate (manual-move rate) — :R3# :RC# :RM# :RS# reply nothing.
-// INDI's four labels are Guide / Centering / Find / Max; the firmware rates
-// are 2x / 8x / 20x / half the goto rate.  Guide is :R3# (2x), not :RG# (1x):
-// any rate of 1x or less also becomes the pulse-guide rate and is written to
-// NV (GUIDE_SEPARATE_PULSE_RATE, Guide.command.cpp), which would silently
-// replace the GUIDE_RATE the client set.
+// Slew rate (manual-move rate): :R3# to :R9#, which reply nothing.  The rates
+// and why 1x and slower are left out are in OnStepXSlewRates.h.
 // ---------------------------------------------------------------------------
+void OnStepXMount::labelSlewRates()
+{
+    // SetTelescopeCapability() recreated the entries, named 1x..7x, with the
+    // middle one selected.
+    for (int i = 0; i < OnStepXSlewRates::COUNT; i++)
+        SlewRateSP[i].setLabel(OnStepXSlewRates::RATES[i].label);
+    SlewRateSP.reset();
+    SlewRateSP[OnStepXSlewRates::DEFAULT_INDEX].setState(ISS_ON);
+}
+
 bool OnStepXMount::SetSlewRate(int index)
 {
-    const char *cmds[] = { ":R3#", ":RC#", ":RM#", ":RS#" };
-    if (index < 0 || index > 3)
+    if (index < 0 || index >= OnStepXSlewRates::COUNT)
     {
         LOGF_ERROR("SetSlewRate: invalid index %d", index);
         return false;
     }
-    if (!m_core.comm().sendNoReply(cmds[index]))
+    if (!m_core.comm().sendNoReply(OnStepXSlewRates::RATES[index].command))
     {
         LOGF_ERROR("SetSlewRate(%d) command failed", index);
         return false;

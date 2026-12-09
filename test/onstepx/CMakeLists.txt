@@ -243,6 +243,18 @@ target_link_libraries(test_onstepxmodelmath
 
 add_test(test-onstepxmodelmath test_onstepxmodelmath)
 
+add_executable(test_onstepxslewrates
+    test_onstepxslewrates.cpp
+)
+
+target_link_libraries(test_onstepxslewrates
+    ${GTEST_BOTH_LIBRARIES}
+    ${GTEST_MAIN_LIBRARIES}
+    ${CMAKE_THREAD_LIBS_INIT}
+)
+
+add_test(test-onstepxslewrates test_onstepxslewrates)
+
 add_executable(test_onstepxmodelfitter
     test_onstepxmodelfitter.cpp
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/onstepx/OnStepXModelFitter.cpp"
