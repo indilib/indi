@@ -22,7 +22,8 @@
     Probe commands (all read-only; verified against OnStepX 10.28):
       Phase 1 (both binaries)
         :GVP#   product name, must be "On-Step"           (text)
-        :GVN#   firmware version "M.mmp", major >= 10     (text)
+        :GVN#   firmware version "M.mmp", major >= 10     (text; below 10 is classic
+                OnStep, which gets an error naming indi_lx200_OnStep)
         :GVD# :GVT# :GVC#  firmware date/time/config      (text)
         :GX98#  rotator: 'R' rotate, 'D' de-rotate, 'N'   (text; bare '0' if no rotator module)
         :F[n]a# focuser slot n present                    (bool, n = 1..6; slots may be sparse)
@@ -44,6 +45,8 @@
 */
 
 #pragma once
+
+#include <string>
 
 #include <defaultdevice.h>
 #include "OnStepXComm.h"
@@ -70,6 +73,9 @@ class OnStepXCore
 
         // A whole :GW# reply: mount type G/P/A/L, tracking T/N, then P/H/1/0.
         static bool isValidGwReply(const char *reply);
+
+        // Logged when a classic OnStep controller (firmware below 10) connects.
+        static std::string legacyOnStepMessage(const char *version);
 
         bool probeController();   // Phase 1 — both binaries
         bool probeMount();        // Phase 2 — mount binary only

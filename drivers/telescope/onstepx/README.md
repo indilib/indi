@@ -17,7 +17,9 @@ Both binaries share all source files except a single entry-point.
 
 ## Hardware Requirements
 
-- OnStepX firmware v10.24c or later (earlier versions may work but are untested)
+- OnStepX firmware v10.24c or later (earlier versions may work but are untested). Classic
+  OnStep (firmware v1 to v5) is not supported: use the LX200 OnStep driver
+  (`indi_lx200_OnStep`). The driver refuses to connect to it and logs an error saying so.
 - Serial (USB) or TCP/IP connection to the controller
 - At least one of: mount, focuser, rotator, or aux output configured in the firmware
 

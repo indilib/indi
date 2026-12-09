@@ -17,7 +17,7 @@
     Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
 
     Populated in two phases during Handshake (see OnStepXCore):
-      Phase 1 -- probeController(), both binaries: isOnStepX, hasRotator,
+      Phase 1 -- probeController(), both binaries: isOnStepX, isLegacyOnStep, hasRotator,
         hasDerotator, hasWeatherRead, hasElevation, hasMcuTemp, focuserMask,
         featureMask, portMask, driverStatusMask, firmwareVersion/Date/Time,
         configName.
@@ -39,6 +39,7 @@ struct Capabilities
     // Phase 1 — probeController() — populated for both binaries
     // -----------------------------------------------------------------------
     bool    isOnStepX       = false;
+    bool    isLegacyOnStep  = false;   // classic OnStep (firmware < 10): not supported
     bool    hasRotator      = false;
     bool    hasDerotator    = false;    // AltAz field-derotation
     bool    hasWeatherRead  = false;    // :GX9A# readable (see OnStepXCore.cpp)

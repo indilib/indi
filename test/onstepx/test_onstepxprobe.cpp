@@ -183,6 +183,45 @@ TEST(OnStepXProbeTest, classic_onstep)
 
     EXPECT_FALSE(core.probeController());
     EXPECT_FALSE(core.caps().isOnStepX);
+    EXPECT_TRUE(core.caps().isLegacyOnStep);
+    fw.stop();
+    EXPECT_FALSE(fw.received(":GVD")) << "must stop at a classic OnStep version";
+}
+
+// Both drivers are listed side by side, so a classic OnStep user must be
+// told which one to pick.
+TEST(OnStepXProbeTest, classic_onstep_message_names_the_lx200_driver)
+{
+    const std::string msg = OnStepXCore::legacyOnStepMessage("4.12f");
+    EXPECT_NE(msg.find("4.12f"), std::string::npos) << msg;
+    EXPECT_NE(msg.find("indi_lx200_OnStep"), std::string::npos) << msg;
+    EXPECT_NE(msg.find("LX200 OnStep"), std::string::npos) << msg;
+}
+
+TEST(OnStepXProbeTest, onstepx_is_not_legacy)
+{
+    MockFirmware fw;
+    addPhase1Responses(fw);
+    OnStepXCore core;
+    core.setFd(fw.start());
+
+    EXPECT_TRUE(core.probeController());
+    EXPECT_TRUE(core.caps().isOnStepX);
+    EXPECT_FALSE(core.caps().isLegacyOnStep);
+    fw.stop();
+}
+
+TEST(OnStepXProbeTest, unparseable_version_is_neither)
+{
+    MockFirmware fw;
+    fw.setResponse(":GVP", "On-Step#");
+    fw.setResponse(":GVN", "abc#");
+    OnStepXCore core;
+    core.setFd(fw.start());
+
+    EXPECT_FALSE(core.probeController());
+    EXPECT_FALSE(core.caps().isOnStepX);
+    EXPECT_FALSE(core.caps().isLegacyOnStep);
     fw.stop();
 }
 

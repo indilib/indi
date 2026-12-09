@@ -81,6 +81,13 @@ OnStepXComm &OnStepXCore::comm()
 // Runs for both binaries (mount and aux).  Read-only.
 // Returns true only if the firmware identifies itself as OnStepX.
 // ---------------------------------------------------------------------------
+std::string OnStepXCore::legacyOnStepMessage(const char *version)
+{
+    return std::string("This controller runs OnStep firmware ") + version +
+           ", which this driver does not support: it is for OnStepX (firmware 10 or later) only. "
+           "Use the LX200 OnStep driver (indi_lx200_OnStep) for this controller.";
+}
+
 bool OnStepXCore::probeController()
 {
     // Start from a clean slate so nothing survives from a previous connection.
@@ -132,10 +139,18 @@ bool OnStepXCore::probeController()
 
     char *dotPos = nullptr;
     const long major = strtol(reply, &dotPos, 10);
-    m_cap.isOnStepX = (dotPos != reply && major >= 10);
-    if (!m_cap.isOnStepX)
+    if (dotPos == reply)
     {
-        LOGF_WARN("OnStep firmware v%s detected; OnStepX (v10+) required.", reply);
+        LOGF_WARN("probeController: unrecognised firmware version '%s'", reply);
+        return false;
+    }
+    m_cap.isOnStepX = major >= 10;
+    m_cap.isLegacyOnStep = !m_cap.isOnStepX;
+    if (m_cap.isLegacyOnStep)
+    {
+        // Classic OnStep (v1-v4) also answers "On-Step": tell the user which
+        // driver to use instead, since both drivers are listed side by side.
+        LOG_ERROR(legacyOnStepMessage(reply).c_str());
         return false;
     }
 
