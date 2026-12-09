@@ -680,7 +680,7 @@ Values makeValues(std::int64_t base)
 }
 
 std::vector<std::pair<char, std::int64_t>>
-                                        valueEntries(const Values &values, char dfIndex)
+valueEntries(const Values &values, char dfIndex)
 {
     return
     {

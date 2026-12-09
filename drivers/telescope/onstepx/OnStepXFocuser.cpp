@@ -342,7 +342,7 @@ bool OnStepXFocuser::ISNewSwitch(const char *dev, const char *name, ISState *sta
             if (!sent || on != want)
             {
                 LOG_ERROR(want ? "Temperature compensation did not start (the focuser needs a temperature "
-                          "reading and must not be parked)." : "Temperature compensation did not stop.");
+                                 "reading and must not be parked)." : "Temperature compensation did not stop.");
                 m_tcfSP.setState(IPS_ALERT);
             }
             else

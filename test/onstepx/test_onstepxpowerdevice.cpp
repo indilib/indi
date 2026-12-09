@@ -218,8 +218,9 @@ TEST_F(PowerDeviceTest, ConfigKeepsUsbStatesAndLabelsOnly)
     EXPECT_TRUE(savesProperty(cfg, "USB_PORTS")) << cfg;
     EXPECT_TRUE(savesProperty(cfg, "USB_LABELS")) << cfg;
     EXPECT_TRUE(savesProperty(cfg, "POWER_LABELS")) << cfg;
-    for (const char *nv : { "POWER_CHANNELS", "OSX_FLAT_AN", "OSX_DEW_HEAT_EN", "OSX_DEW_HEAT_NP",
-                "OSX_INTERVAL_EN", "OSX_INTERVAL_NP"
+    for (const char *nv :
+            { "POWER_CHANNELS", "OSX_FLAT_AN", "OSX_DEW_HEAT_EN", "OSX_DEW_HEAT_NP",
+              "OSX_INTERVAL_EN", "OSX_INTERVAL_NP"
             })
         EXPECT_FALSE(savesProperty(cfg, nv)) << nv << " is NV-stored:\n" << cfg;
 }

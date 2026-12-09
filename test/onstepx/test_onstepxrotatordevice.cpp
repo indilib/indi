@@ -105,8 +105,9 @@ TEST_F(RotatorDeviceTest, NamedAfterParentAndIsARotator)
 TEST_F(RotatorDeviceTest, StandardRotatorPropertiesDefined)
 {
     connect(false);
-    for (const char *p : { "ABS_ROTATOR_ANGLE", "ROTATOR_ABORT_MOTION", "ROTATOR_HOME", "SYNC_ROTATOR_ANGLE",
-                "ROTATOR_BACKLASH_STEPS", "ROTATOR_BACKLASH_TOGGLE", "ROTATOR_LIMITS"
+    for (const char *p :
+            { "ABS_ROTATOR_ANGLE", "ROTATOR_ABORT_MOTION", "ROTATOR_HOME", "SYNC_ROTATOR_ANGLE",
+              "ROTATOR_BACKLASH_STEPS", "ROTATOR_BACKLASH_TOGGLE", "ROTATOR_LIMITS"
             })
         EXPECT_TRUE(defined(p)) << p;
     EXPECT_FALSE(defined("DEVICE_PORT")) << "no connection plugin: the parent's port is shared";
