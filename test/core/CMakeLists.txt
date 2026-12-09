@@ -26,6 +26,22 @@ TARGET_LINK_LIBRARIES(test_tty_eof
 )
 ADD_TEST(test_tty_eof test_tty_eof)
 
+if(NOT WIN32)
+SET (test_tty_exclusive_SRCS
+    test_tty_exclusive.cpp
+)
+ADD_EXECUTABLE(test_tty_exclusive
+    ${test_tty_exclusive_SRCS}
+)
+TARGET_LINK_LIBRARIES(test_tty_exclusive
+    indiclient
+    ${GTEST_BOTH_LIBRARIES}
+    ${GMOCK_LIBRARIES}
+    ${CMAKE_THREAD_LIBS_INIT}
+)
+ADD_TEST(test_tty_exclusive test_tty_exclusive)
+endif()
+
 SET (test_property_class_SRCS
     test_property_class.cpp
 )

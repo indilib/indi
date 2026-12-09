@@ -183,6 +183,9 @@ int tty_write_string(int fd, const char *buffer, int *nbytes_written);
 int tty_connect(const char *device, int bit_rate, int word_size, int parity, int stop_bits, int *fd);
 
 /** \brief Closes a tty connection and flushes the bus.
+ *  Where TIOCNXCL exists, exclusive mode is cleared first. close() alone leaves
+ *  TTY_EXCLUSIVE set on a tty object that outlives this descriptor, and the next
+ *  open in this process then fails with EBUSY.
  *  \param fd the file descriptor to close.
  *  \return On success, it returns TTY_OK, otherwise, a TTY_ERROR code.
  */
