@@ -281,23 +281,49 @@ bool GPSInterface::processSwitch(const char * dev, const char * name, ISState * 
 bool GPSInterface::setSystemTime(time_t &raw_time)
 {
 #ifdef __linux__
+    // A clock that NTP already keeps synchronized (over the network, or from this GPS through gpsd)
+    // is more accurate than the whole seconds of a GPS fix, so leave it alone.
+    if (isNTPActive())
+    {
+        const std::vector<std::string> busctlArgs = {"get-property", "org.freedesktop.timedate1", "/org/freedesktop/timedate1",
+                                                     "org.freedesktop.timedate1", "NTPSynchronized"
+                                                    };
+        const std::vector<std::string> gdbusArgs = {"--method", "org.freedesktop.DBus.Properties.Get",
+                                                    "org.freedesktop.timedate1", "NTPSynchronized"
+                                                   };
+        std::string output;
+        // busctl prints "b true", gdbus prints "(<true>,)"
+        if (timedateCall(busctlArgs, gdbusArgs, &output) && output.find("true") != std::string::npos)
+        {
+            DEBUGDEVICE(m_DefaultDevice->getDeviceName(), Logger::DBG_SESSION,
+                        "System time is already synchronized by NTP, not changing it.");
+            return true;
+        }
+    }
+
     // timedate1 SetTime refuses to change the clock while NTP synchronization is active.
     disableNTPForGPSTime();
 
     // SetTime takes microseconds since the epoch (UTC), so the host timezone does not matter.
     const std::string usec = std::to_string(static_cast<int64_t>(raw_time) * 1000000LL);
-    if (!timedateCall({"call", "org.freedesktop.timedate1", "/org/freedesktop/timedate1", "org.freedesktop.timedate1", "SetTime", "xbb", usec, "false", "false"},
-                      {"--method", "org.freedesktop.timedate1.SetTime", usec, "false", "false"}))
-    {
+    const std::vector<std::string> busctlArgs = {"call", "org.freedesktop.timedate1", "/org/freedesktop/timedate1",
+                                                 "org.freedesktop.timedate1", "SetTime", "xbb", usec, "false", "false"
+                                                };
+    const std::vector<std::string> gdbusArgs = {"--method", "org.freedesktop.timedate1.SetTime", usec, "false", "false"};
+    bool rc = timedateCall(busctlArgs, gdbusArgs);
+    if (!rc)
         DEBUGDEVICE(m_DefaultDevice->getDeviceName(), Logger::DBG_WARNING,
                     "Failed to update system time via org.freedesktop.timedate1 SetTime. "
                     "Ensure polkit allows org.freedesktop.timedate1.set-time for this user.");
-        return false;
-    }
+
+    // SetNTP(false) also disables the NTP service at boot. Turn it back on right away instead of waiting for the
+    // GPS to disconnect, so that a crash or a power cut cannot leave the system without time synchronization.
+    restoreNTPOnDisconnect();
+    return rc;
 #else
     INDI_UNUSED(raw_time);
-#endif
     return true;
+#endif
 }
 
 
