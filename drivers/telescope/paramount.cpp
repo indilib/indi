@@ -70,7 +70,7 @@ const double slewspeeds[SLEWMODES] = { 1.0, 2.0, 4.0, 8.0, 32.0, 64.0, 128.0, 25
 
 Paramount::Paramount(): GI(this)
 {
-    setVersion(1, 5);
+    setVersion(1, 6);
 
     DBG_SCOPE = INDI::Logger::getInstance().addDebugLevel("Scope Verbose", "SCOPE");
 
@@ -95,7 +95,7 @@ Paramount::Paramount(): GI(this)
 
     m_WETimer.callOnTimeout([this]()
     {
-        GuideNSNP.setState(IPS_IDLE);
+        GuideWENP.setState(IPS_IDLE);
         GuideWENP[0].setValue(0);
         GuideWENP[1].setValue(0);
         GuideWENP.apply();

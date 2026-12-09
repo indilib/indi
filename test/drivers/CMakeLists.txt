@@ -172,6 +172,21 @@ TARGET_LINK_LIBRARIES(test_pmc8_coords
 )
 ADD_TEST(test_pmc8_coords test_pmc8_coords)
 
+# Paramount timed guide pulses against a fake TheSky TCP server on a pseudo terminal (openpty).
+IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    ADD_EXECUTABLE(test_paramount
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/paramount.cpp"
+        test_paramount.cpp
+    )
+    TARGET_LINK_LIBRARIES(test_paramount
+        indidriver
+        util
+        ${GTEST_BOTH_LIBRARIES}
+        ${CMAKE_THREAD_LIBS_INIT}
+    )
+    ADD_TEST(test_paramount test_paramount)
+ENDIF()
+
 # Excalibur handshake against fake devices on pseudo terminals (openpty).
 IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ADD_EXECUTABLE(test_excalibur
