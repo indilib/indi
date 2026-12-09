@@ -64,8 +64,13 @@ std::string describe(const std::vector<AtclCommand> &commands)
     return text;
 }
 
-// Fake PrimeTCS-Ui. Getters the driver needs during connect and config load return
-// data. Everything else is acknowledged, which is what a setter reply looks like.
+// Fake PrimeTCS-Ui. Reply shapes are taken from ATCL2_Client240605.xlsx, the
+// PrimeTCS-Ui sheets named in atcl_commands.h, and from the session bytes in
+// atcl_session.h. A getter answer is the data text ended by ';'. A setter answer
+// is the single ack byte 0x8F. 0xB1 is enter. Firmware "4.00.103" and model
+// "PrimeTCS-Ui" are the values that sheet reports for this controller.
+// Getters used during connect and config load return data. Everything else is
+// acknowledged.
 class FakeATCS
 {
     public:
@@ -307,6 +312,16 @@ class ATCSUnderTest : public ATCS
             char *names[1] = {load};
             ISNewSwitch(getDeviceName(), "CONFIG_PROCESS", states, names, 1);
         }
+
+        int publishedSlewIndex() const
+        {
+            return SlewRateSP.findOnSwitchIndex();
+        }
+
+        bool publishedPecOn() const
+        {
+            return PECStateSP[PEC_ON].getState() == ISS_ON;
+        }
 };
 
 std::string configFile()
@@ -394,6 +409,9 @@ TEST(ATCSDriverTest, connectAndConfigLoadDoNotMoveOrRewrite)
 
     const std::vector<AtclCommand> writes = matching(duringLoad, {"MSpe", "KSsl", "KCsl", "KScv"});
     EXPECT_TRUE(writes.empty()) << "Unchanged PEC or slew/view rate was rewritten:" << describe(writes);
+
+    EXPECT_FALSE(driver.publishedPecOn());
+    EXPECT_EQ(driver.publishedSlewIndex(), 2);
 }
 
 // A different saved value is still written. The skip is a compare, not "never write".
@@ -424,6 +442,9 @@ TEST(ATCSDriverTest, configLoadWritesPecAndSlewWhenTheyDiffer)
     EXPECT_EQ(clearSlew.size(), 1u) << describe(duringLoad);
     ASSERT_EQ(view.size(), 1u) << describe(duringLoad);
     EXPECT_EQ(view[0].param, "1");
+
+    EXPECT_TRUE(driver.publishedPecOn());
+    EXPECT_EQ(driver.publishedSlewIndex(), 0);
 }
 
 int main(int argc, char **argv)
