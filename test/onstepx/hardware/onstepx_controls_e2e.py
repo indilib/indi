@@ -24,8 +24,16 @@ firmware configuration, see the README in this directory).
 Covers:
   * INDI config load (Ekos sends one on connect): settings the firmware keeps
     in NV are left as the firmware has them; RAM settings are restored.
-  * Slew rates: none of them may change the NV pulse-guide rate.
-  * Manual motion and timed guide pulses West/East, reverse motion.
+  * Slew rates: none of them may change the NV pulse-guide rate; 8x,
+    Half-Max and Max move the axis at increasing speeds (clients use the
+    last entry as "Max").
+  * A goto lands on the commanded hour angle and Dec, read from the raw
+    axis angles (:GX42#/:GX43#), and the reported pier side matches the
+    physical one (INDI PIER_WEST = mount west of the pier, pointing east).
+  * Manual motion and timed guide pulses West/East and North/South, reverse
+    motion.
+  * Custom track rate: RA rate 0 stops axis 1 (RA then increases at the
+    sidereal rate), a positive Dec rate moves north.
   * Park options: no INDI park position, Default refused.
   * Tracking compensation and its axes, sidereal clock adjust.
   * Meridian and horizon limits, auto flip, backlash, home at boot, site
@@ -164,7 +172,8 @@ class Controls(E2E):
         self.set("%s.TELESCOPE_TRACK_STATE.TRACK_ON=On" % DEV)
         time.sleep(2)
 
-        sections = (self.config_load, self.slew_and_guide_rates, self.motion_we, self.park_options,
+        sections = (self.config_load, self.slew_and_guide_rates, self.goto_axes, self.motion_we,
+                    self.custom_rate_drift, self.park_options,
                     self.tracking, self.settings, self.status_display, self.alignment, self.pec,
                     self.focuser, self.rotator, self.reconnects, self.controller_reset)
         for s in sections:
@@ -275,36 +284,84 @@ class Controls(E2E):
     # ----------------------------------------------- slew and guide rates
     def slew_and_guide_rates(self):
         print("== slew rates leave the pulse-guide rate alone")
-        self.numbers("GUIDE_RATE", {"GUIDE_RATE_WE": 0.25, "GUIDE_RATE_NS": 0.25})
-        for elem in ("1x", "2x", "3x", "4x"):
-            self.press("TELESCOPE_SLEW_RATE", elem)
-        # With Guide (1x) selected, a new guide rate must stick: the driver
-        # restores the manual rate after :R<n>#.
-        self.press("TELESCOPE_SLEW_RATE", "1x")
+        # Elements are named 1x..7x by INDI::Telescope; the driver labels them
+        # 2x, 4x, 8x, 20x, 48x, Half-Max, Max (:R3#..:R9#).  Rates of 1x or
+        # less would rewrite the NV pulse-guide rate, so none is offered.
         self.numbers("GUIDE_RATE", {"GUIDE_RATE_WE": 0.5, "GUIDE_RATE_NS": 0.5})
+        states = [self.press("TELESCOPE_SLEW_RATE", "%dx" % i) for i in range(1, 8)]
+        self.check("all seven slew rates accepted", all(st in ("Ok", "Idle") for st in states), str(states))
         g = self.num("%s.GUIDE_RATE.GUIDE_RATE_WE" % DEV)
         q = self.fw([":GX90#"])
-        self.check("guide rate 0.5x kept with the Guide slew rate", q[":GX90#"] == "0.50" and abs(g - 0.5) < 1e-6,
+        self.check("pulse-guide rate unchanged after every slew rate", q[":GX90#"] == "0.50" and abs(g - 0.5) < 1e-6,
                    "firmware %s, INDI %g" % (q[":GX90#"], g))
-        self.press("TELESCOPE_SLEW_RATE", "2x")
-        q = self.fw([":GX90#"])
-        self.check("pulse-guide rate unchanged after each slew rate", q[":GX90#"] == "0.50", q[":GX90#"])
+        self.press("TELESCOPE_SLEW_RATE", "3x")        # 8x, the default
+
+    # ------------------------------------------------ goto vs raw axes
+    @staticmethod
+    def wrap180(a):
+        return (a + 180.0) % 360.0 - 180.0
+
+    def goto_axes(self):
+        print("== goto lands on the commanded hour angle and Dec (raw axes), pier side")
+        dec = 20.0
+        ok, ra, _ = self.goto(-1.5, dec)
+        self.check("goto east of the meridian", ok)
+        # Axis angles without the driver: GEM, northern site, from the
+        # firmware's Transform::mountToInstrument():
+        #   pier E: axis1 = HA,       axis2 = Dec
+        #   pier W: axis1 = HA + 180, axis2 = 180 - Dec
+        # Home (counterweight down, at the pole) is axis1 = 90.  The target RA
+        # is fixed, so HA = LST - RA at the moment the axes are read.
+        q = self.fw([":GSH#", ":GX42#", ":GX43#", ":Gm#"])
+        try:
+            lst_fw, ax1, ax2 = self.sexa(q[":GSH#"]), float(q[":GX42#"]), float(q[":GX43#"])
+        except ValueError:
+            self.check("raw axes read", False, str(q))
+            return
+        # The host clock is the reference for LST; the query took a few
+        # seconds after the reading, so allow 20 s.
+        self.check("controller LST matches the host clock", abs(self.dra_arcsec(self.lst(), lst_fw)) < 300,
+                   "%+.0f\" RA" % self.dra_arcsec(self.lst(), lst_fw))
+        ha = self.wrap180((lst_fw - ra) * 15.0)
+        pier = q[":Gm#"]
+        e1, e2 = (ha + 180.0, 180.0 - dec) if pier == "W" else (ha, dec)
+        d1, d2 = self.wrap180(ax1 - e1), ax2 - e2
+        self.check("goto axes match HA %.2f / Dec %.1f (pier %s)" % (ha, dec, pier),
+                   abs(d1) < 0.1 and abs(d2) < 0.1,
+                   "axis1 %.4f (%+.0f\"), axis2 %.4f (%+.0f\")" % (ax1, d1 * 3600, ax2, d2 * 3600))
+        # Physical pier side: counterweight down while axis1 is within 90 deg
+        # of home.  Down and pointing east = mount west of the pier.
+        cw_down = abs(self.wrap180(ax1 - 90.0)) < 90.0
+        east = ha < 0
+        want = "PIER_WEST" if cw_down == east else "PIER_EAST"
+        got = [e for e in ("PIER_EAST", "PIER_WEST") if self.on("TELESCOPE_PIER_SIDE", e)]
+        self.check("INDI pier side is the physical side", got == [want],
+                   "INDI %s, expected %s (HA %.1f, counterweight %s, :Gm# %s)"
+                   % (",".join(got) or "none", want, ha, "down" if cw_down else "up", pier))
 
     # ------------------------------------------------------- West / East
     def motion_we(self):
         print("== manual motion and guide pulses West/East, reverse")
         ok, _, _ = self.goto(-1.5, 20.0)
         self.check("goto east of the meridian", ok)
-        self.press("TELESCOPE_SLEW_RATE", "2x")        # Centering, 8x
+        self.press("TELESCOPE_SLEW_RATE", "3x")        # 8x
 
         def move(prop, elem, secs=2.0):
             r0, d0 = self.radec()
             self.set("%s.%s.%s=On" % (DEV, prop, elem))
             time.sleep(secs)
             self.set("%s.%s.%s=Off" % (DEV, prop, elem))
+            # Wait for the deceleration to end: tracking holds RA/Dec still.
             time.sleep(3)
             r1, d1 = self.radec()
-            return self.dra_arcsec(r0, r1), (d1 - d0) * 3600, self.state(prop)
+            end = time.time() + 20
+            while time.time() < end:
+                time.sleep(1.5)
+                r2, d2 = self.radec()
+                if abs(self.dra_arcsec(r1, r2)) < 5 and abs(d2 - d1) * 3600 < 5:
+                    break
+                r1, d1 = r2, d2
+            return self.dra_arcsec(r0, r2), (d2 - d0) * 3600, self.state(prop)
 
         w = move("TELESCOPE_MOTION_WE", "MOTION_WEST")
         e = move("TELESCOPE_MOTION_WE", "MOTION_EAST")
@@ -321,6 +378,26 @@ class Controls(E2E):
         n = move("TELESCOPE_MOTION_NS", "MOTION_NORTH")
         self.check("reverse off again", n[1] > 60 and not self.on("TELESCOPE_REVERSE_MOTION", "REVERSE_NS"),
                    "North %+.0f\" Dec" % n[1])
+        s = move("TELESCOPE_MOTION_NS", "MOTION_SOUTH")
+        self.check("South moves to lower Dec", s[1] < -60, "South %+.0f\" Dec" % s[1])
+
+        # Speeds: 8x, Half-Max and Max West for 8 s, each followed by the
+        # same East to come back.  On the test controller Half-Max (:R8#)
+        # caps at about 0.5 deg/s and Max (:R9#, the goto rate) reaches
+        # 0.8 deg/s: about 3.9 and 6.5 deg.  8x is 8 x 15"/s.
+        moved = {}
+        for elem, name in (("3x", "8x"), ("6x", "Half-Max"), ("7x", "Max")):
+            self.press("TELESCOPE_SLEW_RATE", elem)
+            w = move("TELESCOPE_MOTION_WE", "MOTION_WEST", secs=8.0)
+            move("TELESCOPE_MOTION_WE", "MOTION_EAST", secs=8.0)
+            moved[name] = -w[0] / 3600.0
+        self.press("TELESCOPE_SLEW_RATE", "3x")
+        print("      moved in 8 s: %s" % ", ".join("%s %.2f deg" % kv for kv in moved.items()))
+        self.check("8x moves about 8 x sidereal", 0.18 < moved["8x"] < 0.40, "%.3f deg (expect 0.27)" % moved["8x"])
+        self.check("Half-Max faster than 8x", moved["Half-Max"] > 2 * moved["8x"],
+                   "%.2f vs %.2f deg" % (moved["Half-Max"], moved["8x"]))
+        self.check("Max (the goto rate) faster than Half-Max", moved["Max"] > 1.3 * moved["Half-Max"],
+                   "%.2f vs %.2f deg" % (moved["Max"], moved["Half-Max"]))
 
         # 2 s pulses at 1x: 30" on the sky, 2 s of RA.
         self.numbers("GUIDE_RATE", {"GUIDE_RATE_WE": 1.0, "GUIDE_RATE_NS": 1.0})
@@ -335,7 +412,58 @@ class Controls(E2E):
             moved = self.dra_arcsec(r0, r1)
             self.check("guide pulse %s 2 s" % elem[-1], st in ("Idle", "Ok") and 1.9 < dt < 3.0 and
                        15 < sign * moved < 45, "%.1f s, RA %+.1f\" (expect %+d\")" % (dt, moved, sign * 30))
+        for elem, sign in (("TIMED_GUIDE_N", 1), ("TIMED_GUIDE_S", -1)):
+            _, d0 = self.radec()
+            t0 = time.time()
+            self.set("%s.TELESCOPE_TIMED_GUIDE_NS.%s=2000" % (DEV, elem))
+            st = self.wait_state("TELESCOPE_TIMED_GUIDE_NS", want=("Idle", "Ok"), timeout=6, settle=0.05)
+            dt = time.time() - t0
+            time.sleep(2.5)
+            _, d1 = self.radec()
+            moved = (d1 - d0) * 3600
+            self.check("guide pulse %s 2 s" % elem[-1], st in ("Idle", "Ok") and 1.9 < dt < 3.0 and
+                       15 < sign * moved < 45, "%.1f s, Dec %+.1f\" (expect %+d\")" % (dt, moved, sign * 30))
         self.numbers("GUIDE_RATE", {"GUIDE_RATE_WE": 0.5, "GUIDE_RATE_NS": 0.5})
+
+    # ------------------------------------------------ custom track rate
+    def custom_rate_drift(self):
+        print("== custom track rate moves the mount the right way")
+        ok, _, _ = self.goto(-1.0, 30.0)
+        self.check("goto for the custom-rate test", ok)
+
+        def drift(ra_rate, de_rate, secs=20.0):
+            self.press("TELESCOPE_TRACK_MODE", "TRACK_CUSTOM")
+            # INDI::Telescope refuses a rate whose sign is the reverse of the
+            # current one while tracking, but allows one through zero.
+            self.numbers("TELESCOPE_TRACK_RATE", {"TRACK_RATE_RA": ra_rate, "TRACK_RATE_DE": 0.0})
+            self.numbers("TELESCOPE_TRACK_RATE", {"TRACK_RATE_RA": ra_rate, "TRACK_RATE_DE": de_rate})
+            got = self.num("%s.TELESCOPE_TRACK_RATE.TRACK_RATE_DE" % DEV)
+            if abs(got - de_rate) > 1e-6:
+                raise RuntimeError("TRACK_RATE_DE is %g, not %g" % (got, de_rate))
+            time.sleep(3)
+            r0, d0 = self.radec()
+            t0 = time.time()
+            time.sleep(secs)
+            r1, d1 = self.radec()
+            dt = time.time() - t0
+            return self.dra_arcsec(r0, r1) / dt, (d1 - d0) * 3600 / dt
+
+        # RA rate 0 (arcsec of RA per SI second): axis 1 stands still, so the
+        # RA under it grows at the sidereal rate, +15.04"/s.  With the offset
+        # reversed the mount would run at twice sidereal and RA would fall.
+        r, d = drift(0.0, 0.0)
+        self.check("RA rate 0 stops axis 1", 12.0 < r < 18.0 and abs(d) < 1.0,
+                   "RA %+.2f\"/s (expect +15.04), Dec %+.2f\"/s" % (r, d))
+        # Sidereal RA rate with a Dec rate of +10"/s: RA holds, Dec rises.
+        r, d = drift(15.041067, 10.0)
+        self.check("Dec rate +10\"/s moves north", abs(r) < 1.5 and 8.0 < d < 12.0,
+                   "RA %+.2f\"/s, Dec %+.2f\"/s (expect +10)" % (r, d))
+        r, d = drift(15.041067, -10.0)
+        self.check("Dec rate -10\"/s moves south", abs(r) < 1.5 and -12.0 < d < -8.0,
+                   "RA %+.2f\"/s, Dec %+.2f\"/s (expect -10)" % (r, d))
+        self.press("TELESCOPE_TRACK_MODE", "TRACK_SIDEREAL")
+        q = self.fw([":GXTR#", ":GXTD#"])
+        self.check("Sidereal clears the custom offsets", all(abs(float(q[k] or "nan")) < 1e-6 for k in q), str(q))
 
     # ------------------------------------------------------- park options
     def park_options(self):
