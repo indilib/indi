@@ -349,11 +349,6 @@ void Serial::Activated()
 
 void Serial::Deactivated()
 {
-    // Switching connection mode does not call Disconnect(). Drop a port this
-    // plugin still holds. Disconnect() does nothing when PortFD is already -1,
-    // so an earlier Disconnect() is not a second close.
-    Disconnect();
-
     if (!SystemPortSP.isEmpty())
     {
         m_Device->deleteProperty(SystemPortSP);

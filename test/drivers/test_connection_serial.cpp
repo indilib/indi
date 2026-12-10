@@ -202,9 +202,10 @@ TEST_F(SerialConfigTest, SavingOverCurrentLayoutConfig)
 }
 
 // A pty whose master stays open keeps the slave tty allocated. Exclusive mode
-// set by tty_connect() then survives close() unless it is cleared first, and a
-// connection-mode change must close the serial fd (Disconnect() must not close
-// that same descriptor a second time).
+// set by tty_connect() then survives close() unless it is cleared first.
+// A connection-mode change while connected is refused, so the serial fd stays
+// with the driver. Disconnect() must not close a descriptor number it has
+// already released.
 
 const char *LIFECYCLE_DEVICE = "SerialLifecycleDevice";
 
@@ -230,6 +231,9 @@ class LifecycleDevice : public INDI::DefaultDevice
             registerConnection(tcp);
             return true;
         }
+
+        using INDI::DefaultDevice::loadConfig;
+        using INDI::DefaultDevice::getActiveConnection;
 
         Connection::Serial *serial {nullptr};
         Connection::TCP *tcp {nullptr};
@@ -356,8 +360,9 @@ class SerialLifecycleTest : public ::testing::Test
             return !device.isConnected();
         }
 
-        // Point the active mode at TCP. This calls Serial::Deactivated() and does
-        // not call Disconnect() itself.
+        // Point the active mode at TCP while disconnected. This calls
+        // Serial::Deactivated() and does not call Disconnect() itself. A connected
+        // device refuses the change and leaves the serial port open.
         bool switchToTcp(LifecycleDevice &device)
         {
             const char *modeNames[] = {"CONNECTION_TCP"};
@@ -389,7 +394,7 @@ TEST_F(SerialLifecycleTest, ReopenAfterDisconnectWhileSlaveHeld)
     disconnectDevice(*device);
 }
 
-TEST_F(SerialLifecycleTest, DeactivateClosesOpenPort)
+TEST_F(SerialLifecycleTest, ModeChangeWhileConnectedIsRefused)
 {
     HeldPty pty;
     ASSERT_TRUE(pty.ok()) << strerror(errno);
@@ -400,18 +405,38 @@ TEST_F(SerialLifecycleTest, DeactivateClosesOpenPort)
     const int fd = device->serial->getPortFD();
     ASSERT_GT(fd, 0);
     ASSERT_NE(fcntl(fd, F_GETFD), -1);
+    ASSERT_EQ(device->getActiveConnection(), device->serial);
 
-    ASSERT_TRUE(switchToTcp(*device));
+    // A config load that re-sends the mode already in use must not drop the port.
+    ASSERT_TRUE(device->loadConfig(true, "CONNECTION_MODE"));
+    EXPECT_EQ(device->getSwitch("CONNECTION_MODE").findOnSwitchName(), "CONNECTION_SERIAL");
+    EXPECT_EQ(device->getSwitch("CONNECTION_MODE").getState(), IPS_OK);
+    EXPECT_TRUE(device->isConnected());
+    EXPECT_EQ(device->serial->getPortFD(), fd);
+    EXPECT_NE(fcntl(fd, F_GETFD), -1);
+    EXPECT_EQ(device->getActiveConnection(), device->serial);
 
+    const char *modeNames[] = {"CONNECTION_TCP"};
+    ISState modeStates[] = {ISS_ON};
+    EXPECT_TRUE(device->ISNewSwitch(LIFECYCLE_DEVICE, "CONNECTION_MODE", modeStates,
+                                    const_cast<char **>(modeNames), 1));
+
+    auto mode = device->getSwitch("CONNECTION_MODE");
+    EXPECT_EQ(mode.findOnSwitchName(), "CONNECTION_SERIAL");
+    EXPECT_EQ(mode.getState(), IPS_ALERT);
+    EXPECT_TRUE(device->isConnected());
+    EXPECT_EQ(device->getActiveConnection(), device->serial);
+    EXPECT_EQ(device->serial->getPortFD(), fd);
+    EXPECT_NE(fcntl(fd, F_GETFD), -1);
+
+    ASSERT_TRUE(disconnectDevice(*device));
     EXPECT_EQ(device->serial->getPortFD(), -1);
-    errno = 0;
     EXPECT_EQ(fcntl(fd, F_GETFD), -1);
-    EXPECT_EQ(errno, EBADF);
 
-    // The same process can open the port again while the pty master is held.
-    EXPECT_TRUE(device->serial->Connect()) << strerror(errno);
-    if (device->serial->getPortFD() > 0)
-        device->serial->Disconnect();
+    // Exclusive mode was cleared on disconnect, so the port reopens while the master is held.
+    EXPECT_TRUE(connectDevice(*device)) << strerror(errno);
+    EXPECT_GT(device->serial->getPortFD(), 0);
+    disconnectDevice(*device);
 }
 
 TEST_F(SerialLifecycleTest, DisconnectThenDeactivateDoesNotCloseReusedFd)
