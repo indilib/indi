@@ -41,6 +41,7 @@
 #include <libnova/transform.h>
 
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <termios.h>
@@ -70,7 +71,7 @@ const double slewspeeds[SLEWMODES] = { 1.0, 2.0, 4.0, 8.0, 32.0, 64.0, 128.0, 25
 
 Paramount::Paramount(): GI(this)
 {
-    setVersion(1, 5);
+    setVersion(1, 6);
 
     DBG_SCOPE = INDI::Logger::getInstance().addDebugLevel("Scope Verbose", "SCOPE");
 
@@ -95,7 +96,7 @@ Paramount::Paramount(): GI(this)
 
     m_WETimer.callOnTimeout([this]()
     {
-        GuideNSNP.setState(IPS_IDLE);
+        GuideWENP.setState(IPS_IDLE);
         GuideWENP[0].setValue(0);
         GuideWENP[1].setValue(0);
         GuideWENP.apply();
@@ -999,7 +1000,7 @@ IPState Paramount::GuideNS(int32_t ms)
     if (!sendTheSkyOKCommand(pCMD, "Guide North-South"))
         return IPS_ALERT;
 
-    m_NSTimer.start(ms);
+    m_NSTimer.start(std::abs(ms));
 
     return IPS_BUSY;
 }
@@ -1023,7 +1024,7 @@ IPState Paramount::GuideWE(int32_t ms)
     if (!sendTheSkyOKCommand(pCMD, "Guide West-East"))
         return IPS_ALERT;
 
-    m_WETimer.start(ms);
+    m_WETimer.start(std::abs(ms));
 
     return IPS_BUSY;
 }
