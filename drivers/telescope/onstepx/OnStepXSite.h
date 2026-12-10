@@ -154,6 +154,5 @@ class OnStepXSite
             return m_dev ? m_dev->getDeviceName() : "Unknown";
         }
 
-        void normaliseDMS(int *d, int *m, double *s);
         void readActiveSite();
 };

@@ -21,7 +21,7 @@
 #include "OnStepXComm.h"
 #include "OnStepXFormat.h"
 
-#include <indicom.h>                    // f_scansexa, getSexComponentsIID
+#include <indicom.h>                    // f_scansexa
 
 #include <algorithm>
 #include <cmath>
@@ -233,18 +233,16 @@ bool OnStepXSite::selectSite(int n, double &lat, double &lon, double &elev)
 bool OnStepXSite::writeLocation(double latitude, double longitude, double elevation)
 {
 
-    // --- Latitude  (+DD:MM:SS, signed) ---
-    int latD, latM;
-    double latS;
-
-    const char latSign = latitude < 0.0 ? '-' : '+';
-
-    getSexComponentsIID(std::fabs(latitude), &latD, &latM, &latS);
-    normaliseDMS(&latD, &latM, &latS);
-
+    // --- Latitude: sDD:MM:SS.SSS, the only width firmware 10.29g accepts ---
+    char lat[16];
+    if (!OnStepXFormat::formatDec(latitude, lat, sizeof(lat)))
+    {
+        if (m_dev)
+            LOGF_ERROR("Invalid site latitude %f", latitude);
+        return false;
+    }
     char latCmd[OnStepXComm::CMD_MAX_LEN];
-    snprintf(latCmd, sizeof(latCmd), ":St%c%02d:%02d:%.2f#",
-             latSign, latD, latM, latS);
+    snprintf(latCmd, sizeof(latCmd), ":St%s#", lat);
 
     if (!m_comm->sendBool(latCmd))
     {
@@ -253,19 +251,17 @@ bool OnStepXSite::writeLocation(double latitude, double longitude, double elevat
         return false;
     }
 
-    // --- Longitude  (DDD:MM:SS, West-positive as OnStepX expects) ---
+    // --- Longitude: DDD:MM:SS.SSS, West-positive as OnStepX expects ---
     // INDI sends 0-360 East; OnStepX :Sg# expects West-positive (old LX200 convention).
-    double osx_lon = 360.0 - longitude;
-    if (osx_lon >= 360.0) osx_lon -= 360.0;
-    if (osx_lon <    0.0) osx_lon += 360.0;
-
-    int lonD, lonM;
-    double lonS;
-    getSexComponentsIID(osx_lon, &lonD, &lonM, &lonS);
-    normaliseDMS(&lonD, &lonM, &lonS);
-    if (lonD >= 360) lonD -= 360;
+    char lon[16];
+    if (!OnStepXFormat::formatLongitude(360.0 - longitude, lon, sizeof(lon)))
+    {
+        if (m_dev)
+            LOGF_ERROR("Invalid site longitude %f", longitude);
+        return false;
+    }
     char lonCmd[OnStepXComm::CMD_MAX_LEN];
-    snprintf(lonCmd, sizeof(lonCmd), ":Sg%.03d:%02d:%.02f#", lonD, lonM, lonS);
+    snprintf(lonCmd, sizeof(lonCmd), ":Sg%s#", lon);
 
     if (!m_comm->sendBool(lonCmd))
     {
@@ -458,21 +454,4 @@ bool OnStepXSite::writeTime(const ln_date *utc, double utc_offset)
         LOG_DEBUG("Date/time sent to controller");
 
     return true;
-}
-
-void OnStepXSite::normaliseDMS(int *d, int *m, double *s)
-{
-    // Round to 2dp first, matching the precision of the format string
-    *s = round(*s * 100.0) / 100.0;
-
-    if (*s >= 60.0)
-    {
-        *s -= 60.0;
-        (*m)++;
-    }
-    if (*m >= 60)
-    {
-        *m -= 60;
-        (*d)++;
-    }
 }

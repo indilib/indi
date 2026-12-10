@@ -78,7 +78,7 @@ COVERED = {
     ":R3#", ":R4#", ":R5#", ":R6#", ":R7#", ":R8#", ":R9#", ":R%d#", ":Mn#", ":Ms#", ":Me#", ":Mw#",
     ":Qn#", ":Qs#", ":Qe#", ":Qw#", ":Mg%c%u#", ":GX90#",
     # site / time
-    ":GtH#", ":GgH#", ":St%c%02d:%02d:%.2f#", ":Sg%.03d:%02d:%.02f#", ":Sv%d#",
+    ":GtH#", ":GgH#", ":St%s#", ":Sg%s#", ":Sv%d#",
     ":SG%c%02d#", ":SG%c%02d:%02d#", ":SL%02d:%02d:%02d#", ":SC%02d/%02d/%02d#",
     ":GM#", ":GN#", ":GO#", ":GP#", ":W?#", ":W%d#",
     # limits / backlash
@@ -348,18 +348,10 @@ def num(s):
     return float(m.group(0)) if m else 0.0
 
 
-def dms_parts(value):
-    a = abs(value)
-    d = int(a)
-    m = int((a - d) * 60)
-    s = round(((a - d) * 60 - m) * 60, 2)
-    if s >= 60:
-        s -= 60
-        m += 1
-    if m >= 60:
-        m -= 60
-        d += 1
-    return d, m, s
+def fmt_lon(deg):
+    t = round(deg * 3600 * 1000) % (360 * 3600 * 1000)
+    frac, t = t % 1000, t // 1000
+    return "%03d:%02d:%02d.%03d" % (t // 3600, (t // 60) % 60, t % 60, frac)
 
 
 # ---------------------------------------------------------------------------
@@ -433,12 +425,11 @@ def run_mount(link, res, T):
     print("== site / time (values written back)")
     for c in (":GtH#", ":GgH#", ":GSH#", ":W?#", ":GM#", ":GN#", ":GO#", ":GP#"):
         check(link, res, c, TEXT)
+    # 10.29g accepts only the exact PM_HIGHEST widths (13 or 14 characters).
     lat = sexa(T(":GtH#"))
-    d, m, s = dms_parts(lat)
-    check(link, res, ":St%c%02d:%02d:%.2f#" % ("-" if lat < 0 else "+", d, m, s), BOOL, must_succeed=True)
+    check(link, res, ":St%s#" % fmt_dec(lat), BOOL, must_succeed=True, note="driver format")
     lon = sexa(T(":GgH#")) % 360.0           # firmware longitude, east negative -> 0..360 west
-    d, m, s = dms_parts(lon)
-    check(link, res, ":Sg%.03d:%02d:%.02f#" % (d % 360, m, s), BOOL, must_succeed=True)
+    check(link, res, ":Sg%s#" % fmt_lon(lon), BOOL, must_succeed=True, note="driver format")
     elev = T(":Gv#")
     check(link, res, ":Sv%d#" % int(round(num(elev))), BOOL, must_succeed=True)
     site = T(":W?#")

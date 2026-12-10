@@ -25,6 +25,12 @@
 
       :Sr  HH:MM:SS.SSSS   (PM_HIGHEST, 13 chars)
       :Sd  sDD:MM:SS.SSS   (PM_HIGHEST, 13 chars, sign mandatory)
+      :St  sDD:MM:SS.SSS   (latitude, as :Sd)
+      :Sg  DDD:MM:SS.SSS   (longitude, PM_HIGHEST, 13 chars)
+
+    Since OnStepX 10.29g (Convert.cpp, 2026-12-04) PM_HIGHEST needs exactly
+    13 or 14 characters with 3 or 4 decimals, so ":St+51:28:38.00#" is
+    rejected.  Earlier firmware accepts these widths too.
 */
 
 #pragma once
@@ -85,6 +91,33 @@ inline bool formatDec(double degrees, char *buf, std::size_t len)
     const int d = static_cast<int>(t / 60);
 
     const int n = std::snprintf(buf, len, "%c%02d:%02d:%02d.%03d", sign, d, m, s, frac);
+    return n > 0 && static_cast<std::size_t>(n) < len;
+}
+
+// Format a longitude in degrees as "DDD:MM:SS.SSS". The value is wrapped into
+// [0, 360). Returns false for non-finite input or if buf is too small.
+inline bool formatLongitude(double degrees, char *buf, std::size_t len)
+{
+    if (!std::isfinite(degrees))
+        return false;
+
+    // Work in integer units of 0.001 arcsec so rounding carries correctly.
+    constexpr long long UNITS_PER_SEC = 1000;
+    constexpr long long UNITS_PER_TURN = 360LL * 3600LL * UNITS_PER_SEC;
+
+    long long t = std::llround(degrees * 3600.0 * UNITS_PER_SEC);
+    t %= UNITS_PER_TURN;
+    if (t < 0)
+        t += UNITS_PER_TURN;
+
+    const int frac = static_cast<int>(t % UNITS_PER_SEC);
+    t /= UNITS_PER_SEC;
+    const int s = static_cast<int>(t % 60);
+    t /= 60;
+    const int m = static_cast<int>(t % 60);
+    const int d = static_cast<int>(t / 60);
+
+    const int n = std::snprintf(buf, len, "%03d:%02d:%02d.%03d", d, m, s, frac);
     return n > 0 && static_cast<std::size_t>(n) < len;
 }
 

@@ -120,6 +120,32 @@ TEST(OnStepXFormatTest, dec_always_13_chars)
         EXPECT_EQ(dec(d).size(), 13u) << d;
 }
 
+static std::string lon(double d)
+{
+    char buf[32];
+    EXPECT_TRUE(OnStepXFormat::formatLongitude(d, buf, sizeof(buf)));
+    return buf;
+}
+
+// :Sg takes DDD:MM:SS.SSS; firmware 10.29g rejects any other width.
+TEST(OnStepXFormatTest, longitude_zero_padded_13_chars)
+{
+    EXPECT_EQ(lon(0.1278), "000:07:40.080");
+    EXPECT_EQ(lon(5.0), "005:00:00.000");
+    EXPECT_EQ(lon(208.79), "208:47:24.000");
+    const double values[] = {0.0, 0.001, 9.99, 99.5, 359.9};
+    for (double d : values)
+        EXPECT_EQ(lon(d).size(), 13u) << d;
+}
+
+TEST(OnStepXFormatTest, longitude_wraps_and_carries)
+{
+    EXPECT_EQ(lon(360.0), "000:00:00.000");
+    EXPECT_EQ(lon(-1.0), "359:00:00.000");
+    EXPECT_EQ(lon(359.99999999), "000:00:00.000");
+    EXPECT_EQ(lon(10.0 + 59.9999999 / 60.0), "011:00:00.000");
+}
+
 TEST(OnStepXFormatTest, rejects_invalid_input)
 {
     char buf[32];
@@ -128,6 +154,7 @@ TEST(OnStepXFormatTest, rejects_invalid_input)
     EXPECT_FALSE(OnStepXFormat::formatDec(NAN, buf, sizeof(buf)));
     EXPECT_FALSE(OnStepXFormat::formatDec(90.0001, buf, sizeof(buf)));
     EXPECT_FALSE(OnStepXFormat::formatDec(-90.0001, buf, sizeof(buf)));
+    EXPECT_FALSE(OnStepXFormat::formatLongitude(NAN, buf, sizeof(buf)));
 }
 
 // Firmware prints "nan" for unavailable sensor values (seen on hardware:

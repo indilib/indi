@@ -192,6 +192,25 @@ TEST_F(SiteTest, WriteLocation_LongitudeConversion)
     EXPECT_TRUE(found);
 }
 
+// Firmware 10.29g (Convert::dmsToDouble, PM_HIGHEST) accepts only
+// sDD:MM:SS.SSS for :St and DDD:MM:SS.SSS for :Sg: 13 characters with
+// 3 decimals.  The driver used to send ":St+51:30:29.16#", which it rejects.
+TEST_F(SiteTest, WriteLocation_ExactFirmwareWidths)
+{
+    acceptSetCommands();
+    ASSERT_TRUE(m_site.writeLocation(51.5081, 359.8722, 11.0));
+    EXPECT_TRUE(m_fw.received(":St+51:30:29.160"));
+    EXPECT_TRUE(m_fw.received(":Sg000:07:40.080"));
+}
+
+TEST_F(SiteTest, WriteLocation_SmallSecondsZeroPadded)
+{
+    acceptSetCommands();
+    ASSERT_TRUE(m_site.writeLocation(-5.0 - 1.0 / 3600.0, 355.0, 0.0));
+    EXPECT_TRUE(m_fw.received(":St-05:00:01.000"));
+    EXPECT_TRUE(m_fw.received(":Sg005:00:00.000"));
+}
+
 TEST_F(SiteTest, WriteLocation_ReturnsFalseOnNack)
 {
     m_fw.setPrefixResponse(":St", "0");
