@@ -43,6 +43,7 @@ Both binaries share all source files except a single entry-point.
 - Equatorial and AltAz mounts (GEM, Fork, AltAz, AltAlt)
 - Goto, sync, park, abort, home find/set
 - Pulse guiding (GuiderInterface), with the guide rate in INDI's standard `GUIDE_RATE`
+- Slew rates 2x, 4x, 8x, 20x, 48x, Half-Max and Max (the goto rate)
 - Tracking: sidereal, lunar, solar, King; refraction/full compensation; rate nudge
 - Meridian flip: INDI's Flip slew mode, auto-flip, preferred pier side, a notice before
   the west meridian limit, and Continue for a goto paused at home (see below)
@@ -149,7 +150,8 @@ The firmware and the client can each manage flips, so set them up to work togeth
 For imaging with Ekos, either turn on Ekos's flip command option or set the pier
 preference to East. Keep Ekos's flip offset well inside the west meridian limit. Leave
 auto flip off, or on only as a backstop: a flip by the firmware is not coordinated with
-capture or guiding. The pier preference and auto flip are saved in the INDI config.
+capture or guiding. The pier preference and auto flip are kept in the controller's NV
+memory, not in the INDI config, so changes from the hand controller or web UI stay.
 
 When tracking west of the pier passes the meridian, the driver logs when the west limit
 will be reached, what the firmware will do there, and whether a goto will change sides
@@ -194,6 +196,11 @@ are the reference.
 
 ## Notes
 
+- Start Ekos Polar Alignment away from the pole, not from a park or home position at the
+  pole. In current OnStepX firmware (10.29), with refraction in the coordinates (the
+  default `MOUNT_COORDS`), RA stops following axis 1 close to the pole (within about 1'
+  at latitude 50°, several arcminutes near the equator), and Polar Alignment then waits
+  for a rotation it never sees.
 - The mount binary expects a mount to be configured in OnStepX firmware. If no mount is
   detected, connection is refused with an error message directing the user to
   `indi_onstepx_aux`.
