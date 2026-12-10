@@ -41,6 +41,7 @@
 #include <libnova/transform.h>
 
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <termios.h>
@@ -999,7 +1000,7 @@ IPState Paramount::GuideNS(int32_t ms)
     if (!sendTheSkyOKCommand(pCMD, "Guide North-South"))
         return IPS_ALERT;
 
-    m_NSTimer.start(ms);
+    m_NSTimer.start(std::abs(ms));
 
     return IPS_BUSY;
 }
@@ -1023,7 +1024,7 @@ IPState Paramount::GuideWE(int32_t ms)
     if (!sendTheSkyOKCommand(pCMD, "Guide West-East"))
         return IPS_ALERT;
 
-    m_WETimer.start(ms);
+    m_WETimer.start(std::abs(ms));
 
     return IPS_BUSY;
 }

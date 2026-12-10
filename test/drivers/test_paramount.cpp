@@ -128,6 +128,25 @@ TEST(ParamountGuideTest, endOfWestEastPulseDoesNotEndNorthSouthPulse)
     EXPECT_EQ(driver.northSouthState(), IPS_IDLE);
 }
 
+// South and West pulses are passed on as negative durations. The pulse timer must still run for the length of the
+// pulse: a guider sends the next pulse on an axis as soon as its property leaves Busy, while the mount still moves.
+TEST(ParamountGuideTest, southAndWestPulsesLastTheirDuration)
+{
+    FakeSerialDevice theSky(theSkyOK, theSkyFramer);
+    ASSERT_GE(theSky.driverFD(), 0);
+    ParamountUnderTest driver(theSky.driverFD());
+
+    ASSERT_TRUE(driver.pulse("TELESCOPE_TIMED_GUIDE_NS", "TIMED_GUIDE_S", 600));
+    ASSERT_TRUE(driver.pulse("TELESCOPE_TIMED_GUIDE_WE", "TIMED_GUIDE_W", 600));
+    runEventLoop(150);
+    EXPECT_EQ(driver.northSouthState(), IPS_BUSY) << "the South pulse ended before its 600 ms were over";
+    EXPECT_EQ(driver.westEastState(), IPS_BUSY) << "the West pulse ended before its 600 ms were over";
+
+    runEventLoop(1000);
+    EXPECT_EQ(driver.northSouthState(), IPS_IDLE);
+    EXPECT_EQ(driver.westEastState(), IPS_IDLE);
+}
+
 int main(int argc, char **argv)
 {
     // Never read or write the user's real ~/.indi driver configuration.
