@@ -19,6 +19,7 @@
 // Tests of the per client send queue of indiserver (MsgQueue): its size accounting and the cost of
 // handling a long backlog, with plain messages, inline BLOBs and attached BLOBs mixed together.
 
+#include <algorithm>
 #include <chrono>
 #include <ctype.h>
 #include <errno.h>
@@ -45,6 +46,13 @@ namespace
 // Blob payloads are all zero bytes, so their base64 text is a run of 'A' and easy to check.
 const ssize_t InlineBlobBytes = 3 * 1024;
 const ssize_t AttachedBlobBytes = 3 * 8192;
+
+// Attached blobs need shared memory buffers, which the test harness cannot allocate without it (macOS)
+#ifdef ENABLE_INDI_SHARED_MEMORY
+const bool AttachedBlobsSupported = true;
+#else
+const bool AttachedBlobsSupported = false;
+#endif
 
 // Starts indiserver (own port, own socket path) with the given queue limit in MB and one fake driver.
 void startServer(IndiServerController &server, DriverMock &driver, int maxQueueMB)
@@ -78,11 +86,16 @@ void sendDefinitions(DriverMock &driver, int clients)
                     "</defBLOBVector>\n");
 }
 
+std::string numberMessage(int seq)
+{
+    return "<setNumberVector device='fakedev1' name='numprop' state='Ok' timestamp='2018-01-01T00:01:00'>\n"
+           "<oneNumber name='v'>" + std::to_string(seq) + "</oneNumber>\n"
+           "</setNumberVector>\n";
+}
+
 void driverSendNumber(DriverMock &driver, int seq)
 {
-    driver.cnx.send("<setNumberVector device='fakedev1' name='numprop' state='Ok' timestamp='2018-01-01T00:01:00'>\n"
-                    "<oneNumber name='v'>" + std::to_string(seq) + "</oneNumber>\n"
-                    "</setNumberVector>\n");
+    driver.cnx.send(numberMessage(seq));
 }
 
 void driverSendInlineBlob(DriverMock &driver, int seq)
@@ -115,12 +128,32 @@ int driverSendMixed(DriverMock &driver, int first, int count)
         int seq = first + i;
         if (i % 20 == 7)
             driverSendInlineBlob(driver, seq);
-        else if (i % 50 == 11)
+        else if (AttachedBlobsSupported && i % 50 == 11)
             driverSendAttachedBlob(driver, seq);
         else
             driverSendNumber(driver, seq);
     }
     return first + count;
+}
+
+// Seconds until the server has taken in one burst of plain messages, the fastest of several such bursts.
+// The burst is written in one piece, so the time is spent in the server and not in this program.
+double fastestBurst(DriverMock &driver, int count, int bursts)
+{
+    std::string burst;
+    for (int i = 0; i < count; ++i)
+        burst += numberMessage(i);
+
+    double fastest = 0;
+    for (int b = 0; b < bursts; ++b)
+    {
+        auto start = std::chrono::steady_clock::now();
+        driver.cnx.send(burst);
+        driver.ping();
+        double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        fastest = b == 0 ? seconds : std::min(fastest, seconds);
+    }
+    return fastest;
 }
 
 // What a client saw: the sequence number of each message in arrival order, and whether it was a blob.
@@ -297,13 +330,16 @@ TEST(IndiserverQueue, SizeAccountingWithMixedMessagesAndBlobs)
     indiServer.waitProcessEnd(1);
 }
 
-// One burst of messages must not cost more per message the longer the queue of a client is. A client
-// that does not read keeps its whole backlog in the server; the time to take in the burst has to stay
-// small (it grows with the square of the backlog if the queue size is recomputed for every message).
+// A burst of messages must not take much longer because a client already has a long queue. A client that
+// does not read keeps its whole backlog in the server. The same burst is timed before and after the backlog
+// has built up. If the queue size is recomputed for every message, the second time is many times the first.
+// Comparing the two times works on fast and on slow machines alike.
 TEST(IndiserverQueue, LongBacklogIsCheap)
 {
-    const int Messages = 30000;
-    const double MaxSeconds = 4.0;
+    const int Backlog = 30000;
+    const int Burst = 2000;
+    const int Bursts = 5;
+    const double MaxSlowdown = 4.0;
 
     DriverMock fakeDriver;
     IndiServerController indiServer;
@@ -313,13 +349,15 @@ TEST(IndiserverQueue, LongBacklogIsCheap)
     sendDefinitions(fakeDriver, 1);
     fakeDriver.ping();
 
-    auto start = std::chrono::steady_clock::now();
-    driverSendMixed(fakeDriver, 0, Messages);
+    double shortQueue = fastestBurst(fakeDriver, Burst, Bursts);
+    driverSendMixed(fakeDriver, 0, Backlog);
     fakeDriver.ping();
-    double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    fprintf(stderr, "%d mixed messages taken in by the server in %.2f s\n", Messages, seconds);
+    double longQueue = fastestBurst(fakeDriver, Burst, Bursts);
 
-    EXPECT_LT(seconds, MaxSeconds);
+    fprintf(stderr, "burst of %d messages: %.1f ms with a short queue, %.1f ms behind %d queued messages\n",
+            Burst, shortQueue * 1000, longQueue * 1000, Backlog);
+
+    EXPECT_LT(longQueue, MaxSlowdown * shortQueue);
 
     close(stalled);
     fakeDriver.terminateDriver();
