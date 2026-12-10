@@ -150,6 +150,7 @@ class OnStepXFocuser : public INDI::Focuser
         OnStepXComm  *m_comm  { nullptr };
         char          m_name[MAXINDIDEVICE] {};  // "<parent> Focuser N"
         bool          m_moving { false };
+        bool          m_aborted { false };   // an aborted move is still decelerating
 
         // Custom: temperature readout (not in FocuserInterface)
         INDI::PropertyNumber m_temperatureNP {1};

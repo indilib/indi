@@ -257,6 +257,31 @@ void scriptFocuser(MockFirmware &fw, const char *temperature)
     fw.setResponse(":F2h", "");                      // h and H reply nothing
     fw.setResponse(":F2H", "");
 }
+
+// :F<n>Q# decelerates (Focuser.command.cpp), so the focuser stops some way
+// past where it was when Abort was pressed.  Regression: the driver stopped
+// following the move at Abort, and INDI showed the old position (1366 against
+// the firmware's 2052 on hardware) until the next slow status poll.
+TEST_F(FocuserTest, AbortFollowsTheDecelerationThenIdles)
+{
+    ConnectedFocuser f(1, &comm);                 // reads the position at connect
+    fw.setResponse(":F1S40000", "1");
+    fw.setResponse(":F1Q", "");
+    fw.setResponseSequence(":F1T", { "M3#", "M3#", "S3#" });
+    fw.setResponseSequence(":F1G", { "1366#", "1900#", "2052#" });
+    ASSERT_EQ(f.MoveAbsFocuser(40000), IPS_BUSY);
+    f.FocusAbsPosNP.setState(IPS_BUSY);
+
+    f.TimerHit();
+    EXPECT_TRUE(f.AbortFocuser());
+    EXPECT_EQ(f.FocusAbsPosNP.getState(), IPS_IDLE);
+    f.TimerHit();
+    EXPECT_DOUBLE_EQ(f.FocusAbsPosNP[0].getValue(), 1900);
+    EXPECT_EQ(f.FocusAbsPosNP.getState(), IPS_IDLE);
+    f.TimerHit();
+    EXPECT_DOUBLE_EQ(f.FocusAbsPosNP[0].getValue(), 2052);
+    EXPECT_EQ(f.FocusAbsPosNP.getState(), IPS_IDLE);
+}
 }
 
 TEST_F(FocuserTest, GoToHomeSendsLowerH)

@@ -156,6 +156,7 @@ bool OnStepXFocuser::updateProperties()
     else
     {
         m_moving = false;
+        m_aborted = false;
         deleteProperty(m_homeSP);
         if (m_hasTcf)
         {
@@ -239,7 +240,8 @@ void OnStepXFocuser::finishMove()
     uint32_t pos = 0;
     if (cmdGetPos(pos))
         FocusAbsPosNP[0].setValue(pos);
-    FocusAbsPosNP.setState(IPS_OK);
+    FocusAbsPosNP.setState(m_aborted ? IPS_IDLE : IPS_OK);
+    m_aborted = false;
     FocusAbsPosNP.apply();
 
     if (FocusRelPosNP.getState() == IPS_BUSY)
@@ -308,6 +310,7 @@ bool OnStepXFocuser::ISNewSwitch(const char *dev, const char *name, ISState *sta
                 if (ok)
                 {
                     m_moving = true;
+                    m_aborted = false;
                     FocusAbsPosNP.setState(IPS_BUSY);
                     FocusAbsPosNP.apply();
                     LOG_INFO("Focuser going to home.");
@@ -437,6 +440,7 @@ IPState OnStepXFocuser::MoveAbsFocuser(uint32_t targetTicks)
         return IPS_ALERT;
     }
     m_moving = true;
+    m_aborted = false;
     return IPS_BUSY;
 }
 
@@ -451,6 +455,7 @@ IPState OnStepXFocuser::MoveRelFocuser(FocusDirection dir, uint32_t ticks)
         return IPS_ALERT;
     }
     m_moving = true;
+    m_aborted = false;
     FocusAbsPosNP.setState(IPS_BUSY);
     FocusAbsPosNP.apply();
     return IPS_BUSY;
@@ -459,7 +464,9 @@ IPState OnStepXFocuser::MoveRelFocuser(FocusDirection dir, uint32_t ticks)
 bool OnStepXFocuser::AbortFocuser()
 {
     const bool ok = sendNoReply("Q");
-    m_moving = false;
+    // :F<n>Q# decelerates, so keep following the position until the firmware
+    // reports the focuser stopped (pollMove()); the move then ends Idle.
+    m_aborted = m_moving;
     FocusAbsPosNP.setState(IPS_IDLE);
     FocusAbsPosNP.apply();
     return ok;
