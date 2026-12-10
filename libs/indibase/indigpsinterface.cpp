@@ -281,10 +281,12 @@ bool GPSInterface::processSwitch(const char * dev, const char * name, ISState * 
 bool GPSInterface::setSystemTime(time_t &raw_time)
 {
 #ifdef __linux__
-    // A clock that NTP already keeps synchronized (over the network, or from this GPS through gpsd)
-    // is more accurate than the whole seconds of a GPS fix, so leave it alone.
+    // NTP is switched off to set the time and back on right away, at most once per connection: every SetNTP call
+    // stops or starts the NTP service, and SetNTP(true) enables the first NTP unit timedated finds, which may not be
+    // the one the user had. Without an active NTP service the time is just set.
     if (isNTPActive())
     {
+        // A clock that NTP already keeps synchronized is more accurate than the whole seconds of a GPS fix.
         const std::vector<std::string> busctlArgs = {"get-property", "org.freedesktop.timedate1", "/org/freedesktop/timedate1",
                                                      "org.freedesktop.timedate1", "NTPSynchronized"
                                                     };
@@ -299,7 +301,16 @@ bool GPSInterface::setSystemTime(time_t &raw_time)
                         "System time is already synchronized by NTP, not changing it.");
             return true;
         }
+
+        // The GPS time is already in, from now on the clock belongs to the NTP service.
+        if (m_SystemTimeUpdated)
+        {
+            DEBUGDEVICE(m_DefaultDevice->getDeviceName(), Logger::DBG_DEBUG,
+                        "System time already set from GPS in this connection, leaving it to NTP.");
+            return true;
+        }
     }
+    m_SystemTimeUpdated = true;
 
     // timedate1 SetTime refuses to change the clock while NTP synchronization is active.
     disableNTPForGPSTime();
@@ -486,7 +497,7 @@ void GPSInterface::restoreNTPOnDisconnect()
     if (m_NTPDisabledByGPS)
     {
         DEBUGDEVICE(m_DefaultDevice->getDeviceName(), Logger::DBG_SESSION,
-                    "Restoring NTP after GPS disconnect...");
+                    "Re-enabling NTP...");
         if (setNTPEnabled(true))
         {
             m_NTPDisabledByGPS = false;

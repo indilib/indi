@@ -54,7 +54,7 @@ std::string readFile(const std::string &name)
 
 // Replies like busctl talking to timedate1:
 //   get-property <dest> <path> <interface> NTP|NTPSynchronized   ->  "b true" / "b false"
-//   call <dest> <path> <interface> SetNTP bb <value> <interactive>
+//   call <dest> <path> <interface> SetNTP bb <value> <interactive>      (fails if the file no_ntp_service exists)
 //   call <dest> <path> <interface> SetTime xbb <usec> <relative> <interactive>   (fails if the file set_time_fails exists)
 // Every call that changes something is recorded in calls.log.
 const char *FAKE_BUSCTL = R"SH(#!/bin/sh
@@ -68,7 +68,10 @@ get-property)
     esac ;;
 call)
     case "$5" in
-    SetNTP) echo "SetNTP $7" >> "$dir/calls.log"; echo "$7" > "$dir/ntp" ;;
+    SetNTP)
+        echo "SetNTP $7" >> "$dir/calls.log"
+        [ -e "$dir/no_ntp_service" ] && exit 1
+        echo "$7" > "$dir/ntp" ;;
     SetTime)
         echo "SetTime $7" >> "$dir/calls.log"
         [ -e "$dir/set_time_fails" ] && exit 1
@@ -98,6 +101,12 @@ class GPSUnderTest : public INDI::GPS
             return m_NTPDisabledByGPS;
         }
 
+        // The device is not connected, so this runs the disconnect path of updateProperties().
+        void disconnectGPS()
+        {
+            updateProperties();
+        }
+
     protected:
         const char *getDefaultName() override
         {
@@ -115,8 +124,14 @@ class GPSNTPTest : public ::testing::Test
     protected:
         void SetUp() override
         {
-            std::remove(path("calls.log").c_str());
+            clearCalls();
             std::remove(path("set_time_fails").c_str());
+            std::remove(path("no_ntp_service").c_str());
+        }
+
+        void clearCalls()
+        {
+            std::remove(path("calls.log").c_str());
         }
 
         void setState(bool ntp, bool synchronized)
@@ -184,6 +199,36 @@ TEST_F(GPSNTPTest, NTPSwitchedOffByTheUserStaysOff)
 
     EXPECT_EQ(calls(), setTimeCall);
     EXPECT_FALSE(ntpEnabled());
+}
+
+TEST_F(GPSNTPTest, NoNTPServiceOnlySetsTheTime)
+{
+    setState(false, false);
+    writeFile("no_ntp_service", "");
+
+    EXPECT_TRUE(gps.setTime(gpsTime));
+
+    EXPECT_EQ(calls(), setTimeCall);
+    EXPECT_FALSE(gps.ntpLeftDisabled());
+}
+
+TEST_F(GPSNTPTest, NTPIsSwitchedOffAndOnOnlyOncePerConnection)
+{
+    setState(true, false);
+    EXPECT_TRUE(gps.setTime(gpsTime));
+    EXPECT_EQ(calls(), "SetNTP false\n" + setTimeCall + "SetNTP true\n");
+
+    // Next refresh, NTP still not synchronized: the clock is left to NTP.
+    clearCalls();
+    EXPECT_TRUE(gps.setTime(gpsTime));
+    EXPECT_EQ(calls(), "");
+    EXPECT_TRUE(ntpEnabled());
+
+    // A new connection sets the time again.
+    gps.disconnectGPS();
+    EXPECT_TRUE(gps.setTime(gpsTime));
+    EXPECT_EQ(calls(), "SetNTP false\n" + setTimeCall + "SetNTP true\n");
+    EXPECT_TRUE(ntpEnabled());
 }
 
 int main(int argc, char **argv)
