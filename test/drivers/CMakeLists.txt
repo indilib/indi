@@ -77,15 +77,19 @@ TARGET_LINK_LIBRARIES(test_power_interface
 )
 ADD_TEST(test_power_interface test_power_interface)
 
-ADD_EXECUTABLE(test_connection_serial
-    test_connection_serial.cpp
-)
-TARGET_LINK_LIBRARIES(test_connection_serial
-    indidriver
-    ${GTEST_BOTH_LIBRARIES}
-    ${CMAKE_THREAD_LIBS_INIT}
-)
-ADD_TEST(test_connection_serial test_connection_serial)
+# openpty() in the lifecycle tests. Linux only, and link util (glibc before 2.34 and FreeBSD keep it in libutil).
+IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    ADD_EXECUTABLE(test_connection_serial
+        test_connection_serial.cpp
+    )
+    TARGET_LINK_LIBRARIES(test_connection_serial
+        indidriver
+        util
+        ${GTEST_BOTH_LIBRARIES}
+        ${CMAKE_THREAD_LIBS_INIT}
+    )
+    ADD_TEST(test_connection_serial test_connection_serial)
+ENDIF()
 
 # The OnStep driver lives in indi_lx200generic, whose loader references every LX200 driver.
 SET(LX200GENERIC_SOURCES
