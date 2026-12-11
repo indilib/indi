@@ -401,17 +401,27 @@ bool GeminiFlatpanel::applyUnifiedBrightness(int unifiedValue, bool forceMode)
     int mode = unifiedValue > GEMINI_MAX_BRIGHTNESS ? GEMINI_BRIGHTNESS_MODE_HIGH : GEMINI_BRIGHTNESS_MODE_LOW;
     int rawValue = mode == GEMINI_BRIGHTNESS_MODE_HIGH ? unifiedValue - (GEMINI_MAX_BRIGHTNESS + 1) : unifiedValue;
 
-    if ((forceMode || mode != brightnessMode) && !setBrightnessMode(mode))
+    LOGF_DEBUG("Unified brightness %d -> mode %s, raw %d (current mode %s, force=%d)", unifiedValue,
+               mode == GEMINI_BRIGHTNESS_MODE_HIGH ? "High" : "Low", rawValue,
+               brightnessMode == GEMINI_BRIGHTNESS_MODE_HIGH ? "High" : "Low", forceMode);
+
+    if (forceMode || mode != brightnessMode)
     {
-        return false;
+        if (!setBrightnessMode(mode))
+        {
+            LOGF_ERROR("Failed to set brightness mode %s.", mode == GEMINI_BRIGHTNESS_MODE_HIGH ? "High" : "Low");
+            return false;
+        }
+        // The mode command succeeded, so track it now even if the raw value below fails.
+        brightnessMode = mode;
     }
 
     if (!setBrightness(rawValue))
     {
+        LOGF_ERROR("Failed to set raw brightness %d.", rawValue);
         return false;
     }
 
-    brightnessMode = mode;
     return true;
 }
 
