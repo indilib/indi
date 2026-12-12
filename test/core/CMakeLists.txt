@@ -168,3 +168,16 @@ TARGET_LINK_LIBRARIES(test_indicom_conversions
     ${CMAKE_THREAD_LIBS_INIT}
 )
 ADD_TEST(test_indicom_conversions test_indicom_conversions)
+
+# GPS interface: setting the system time through timedate1 must not leave NTP disabled (fake busctl on the PATH).
+IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    ADD_EXECUTABLE(test_gps_ntp
+        test_gps_ntp.cpp
+    )
+    TARGET_LINK_LIBRARIES(test_gps_ntp
+        indidriver
+        ${GTEST_BOTH_LIBRARIES}
+        ${CMAKE_THREAD_LIBS_INIT}
+    )
+    ADD_TEST(test_gps_ntp test_gps_ntp)
+ENDIF()
