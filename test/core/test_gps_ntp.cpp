@@ -56,10 +56,13 @@ std::string readFile(const std::string &name)
 //   get-property <dest> <path> <interface> NTP|NTPSynchronized   ->  "b true" / "b false"
 //   call <dest> <path> <interface> SetNTP bb <value> <interactive>      (fails if the file no_ntp_service exists)
 //   call <dest> <path> <interface> SetTime xbb <usec> <relative> <interactive>   (fails if the file set_time_fails exists)
+//   indi-test-probe   ->  prints FAKE_BUSCTL_PROBE, so main() can check that this script is the busctl that runs
 // Every call that changes something is recorded in calls.log.
+const char *FAKE_BUSCTL_PROBE = "indi-test-fake-busctl";
 const char *FAKE_BUSCTL = R"SH(#!/bin/sh
 dir=$(dirname "$0")
 case "$1" in
+indi-test-probe) echo "indi-test-fake-busctl" ;;
 get-property)
     case "$5" in
     NTP) echo "b $(cat "$dir/ntp")" ;;
@@ -99,6 +102,13 @@ class GPSUnderTest : public INDI::GPS
         bool ntpLeftDisabled() const
         {
             return m_NTPDisabledByGPS;
+        }
+
+        // Runs "busctl" the way the interface does (execvp on the PATH) and checks that the fake answered.
+        bool busctlIsFake()
+        {
+            std::string output;
+            return runCommand({"busctl", "indi-test-probe"}, &output) && output.find(FAKE_BUSCTL_PROBE) != std::string::npos;
         }
 
         // The device is not connected, so this runs the disconnect path of updateProperties().
@@ -233,8 +243,9 @@ TEST_F(GPSNTPTest, NTPIsSwitchedOffAndOnOnlyOncePerConnection)
 
 int main(int argc, char **argv)
 {
-    char dirTemplate[] = "/tmp/indi_gps_ntp_XXXXXX";
-    if (mkdtemp(dirTemplate) == nullptr)
+    const char *tmpDir = getenv("TMPDIR");
+    std::string dirTemplate = std::string(tmpDir && *tmpDir ? tmpDir : "/tmp") + "/indi_gps_ntp_XXXXXX";
+    if (mkdtemp(&dirTemplate[0]) == nullptr)
         return 1;
     g_Dir = dirTemplate;
 
@@ -252,7 +263,15 @@ int main(int argc, char **argv)
                                           INDI::Logger::DBG_ERROR, INDI::Logger::DBG_ERROR);
 
     ::testing::InitGoogleTest(&argc, argv);
-    int rc = RUN_ALL_TESTS();
+
+    // If the fake cannot run (a noexec temporary directory, no /bin/sh), execvp goes on along the PATH and finds the
+    // real busctl, which would switch NTP off and set the clock of this machine. Run nothing in that case.
+    int rc = 1;
+    if (GPSUnderTest().busctlIsFake())
+        rc = RUN_ALL_TESTS();
+    else
+        fprintf(stderr, "The fake busctl in %s does not run, refusing to test against the real timedate1. "
+                "Set TMPDIR to a directory that allows executables.\n", g_Dir.c_str());
 
     for (const char *name : {"busctl", "ntp", "synchronized", "calls.log", "set_time_fails", "config.xml"})
         std::remove(path(name).c_str());
