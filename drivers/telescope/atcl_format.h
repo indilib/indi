@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include <ctime>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -152,5 +153,26 @@ std::string formatVelocity(double arcsecPerSec);
 std::string sanitizeUserString(std::string_view text, std::size_t maxLen);
 
 constexpr double kSiderealArcsecPerSec = 15.041067;
+
+/* TGta is "std|UTC|LAST|date|JD" (ATCL2_Client240605.xlsx). UTC and LAST are times of
+   day. The date is the standard date TSsd stores: the site's local calendar day, not the
+   UTC date. tzHoursEast is the hours added to UTC to get that standard time (west negative).
+   Pairing the standard date with the UTC time of day is one day off while those dates differ. */
+std::optional<std::time_t> utcFromTimeAggregate(std::string_view aggregate, std::string_view dateFormat,
+        double tzHoursEast);
+
+/* Civil clock TSsd and TSst take. Inverse of utcFromTimeAggregate for a whole UTC instant. */
+struct StandardClock
+{
+    int year = 0;
+    int month = 0;
+    int day = 0;
+    int hour = 0;
+    int minute = 0;
+    int second = 0;
+};
+
+std::optional<StandardClock> standardClockFromUtc(int year, int month, int day, int hour, int minute, int second,
+        double tzHoursEast);
 
 } // namespace atcl

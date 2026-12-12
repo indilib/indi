@@ -1241,6 +1241,7 @@ bool ATCS::readStaticConfig()
         auto fields = atcl::splitPipe(clock.data);
         if (fields.size() >= 4)
         {
+            controllerTimeAgg_ = clock.data;
             controllerUtc_ = fields[1];
             controllerDate_ = fields[3];
         }
@@ -1729,41 +1730,13 @@ void ATCS::warnIfConfigLooksWrong()
     if (!stepsX_.empty() || !stepsY_.empty())
         LOGF_INFO("Motor steps/rev X=%s Y=%s (expected about 7,560 for a 7560:1 drive).", stepsX_.c_str(), stepsY_.c_str());
 
-    if (!controllerUtc_.empty())
+    /* TGta's date is the standard (local) date. Its UTC field is only a time of day. */
+    if (!controllerTimeAgg_.empty())
     {
-        std::tm when {};
-        int month = 1, day = 1, year = 0, hh = 0, mm = 0, ss = 0;
-        bool dateOk = false;
-        if (controllerDate_.find('/') != std::string::npos)
-        {
-            int a = 0, b = 0, c = 0;
-            if (std::sscanf(controllerDate_.c_str(), "%d/%d/%d", &a, &b, &c) == 3)
-            {
-                if (dateFormat_.find("dd/mm") != std::string::npos)
-                {
-                    day = a;
-                    month = b;
-                }
-                else
-                {
-                    month = a;
-                    day = b;
-                }
-                year = c < 70 ? 2000 + c : 1900 + c;
-                dateOk = true;
-            }
-        }
-        const int timeFields = std::sscanf(controllerUtc_.c_str(), "%d:%d:%d", &hh, &mm, &ss);
-        if (!dateOk || timeFields != 3)
+        const auto controller = atcl::utcFromTimeAggregate(controllerTimeAgg_, dateFormat_, siteTzHours_);
+        if (!controller)
             return;
-        when.tm_year = year - 1900;
-        when.tm_mon = month - 1;
-        when.tm_mday = day;
-        when.tm_hour = hh;
-        when.tm_min = mm;
-        when.tm_sec = ss;
-        const time_t controller = timegm(&when);
-        const double delta = std::fabs(difftime(time(nullptr), controller));
+        const double delta = std::fabs(difftime(time(nullptr), *controller));
         if (delta > 2.0)
             LOGF_WARN("Controller UTC differs from this computer by %.1f s. Time policy is read-only unless ATCS_TIME_POLICY is Push.",
                       delta);
@@ -3031,25 +3004,18 @@ bool ATCS::updateTime(ln_date *utc, double utc_offset)
 
 bool ATCS::pushTime(const ln_date &utc)
 {
-    std::tm when {};
-    when.tm_year = utc.years - 1900;
-    when.tm_mon = utc.months - 1;
-    when.tm_mday = utc.days;
-    when.tm_hour = utc.hours;
-    when.tm_min = utc.minutes;
-    when.tm_sec = static_cast<int>(utc.seconds);
-    time_t stamp = timegm(&when);
-    stamp += static_cast<time_t>(std::llround(siteTzHours_ * 3600.0));
-    std::tm local {};
-    gmtime_r(&stamp, &local);
+    const auto local = atcl::standardClockFromUtc(utc.years, utc.months, utc.days, utc.hours, utc.minutes,
+                       static_cast<int>(utc.seconds), siteTzHours_);
+    if (!local)
+        return false;
 
     char date[32];
     if (dateFormat_.find("dd/mm") != std::string::npos)
-        std::snprintf(date, sizeof(date), "%02d/%02d/%02d", local.tm_mday, local.tm_mon + 1, local.tm_year % 100);
+        std::snprintf(date, sizeof(date), "%02d/%02d/%02d", local->day, local->month, local->year % 100);
     else
-        std::snprintf(date, sizeof(date), "%02d/%02d/%02d", local.tm_mon + 1, local.tm_mday, local.tm_year % 100);
+        std::snprintf(date, sizeof(date), "%02d/%02d/%02d", local->month, local->day, local->year % 100);
     char clock[20];
-    std::snprintf(clock, sizeof(clock), "%02d:%02d:%02d.00", local.tm_hour, local.tm_min, local.tm_sec);
+    std::snprintf(clock, sizeof(clock), "%02d:%02d:%02d.00", local->hour, local->minute, local->second);
 
     if (!execOk(atcl::kSetTimeFormat, "24hr"))
         return false;

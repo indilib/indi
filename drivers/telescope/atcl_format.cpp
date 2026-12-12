@@ -23,6 +23,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 
 namespace atcl
 {
@@ -561,6 +562,100 @@ std::string sanitizeUserString(std::string_view text, std::size_t maxLen)
             break;
     }
     return out;
+}
+
+namespace
+{
+
+bool parseHms(std::string_view text, int &hour, int &minute, int &second)
+{
+    const std::string s(text);
+    int h = 0, m = 0, sec = 0;
+    if (std::sscanf(s.c_str(), "%d:%d:%d", &h, &m, &sec) != 3)
+        return false;
+    if (h < 0 || h > 23 || m < 0 || m > 59 || sec < 0 || sec > 60)
+        return false;
+    hour = h;
+    minute = m;
+    second = sec;
+    return true;
+}
+
+bool parseCivilDate(std::string_view text, std::string_view dateFormat, int &year, int &month, int &day)
+{
+    const std::string s(text);
+    int a = 0, b = 0, c = 0;
+    if (std::sscanf(s.c_str(), "%d/%d/%d", &a, &b, &c) != 3)
+        return false;
+    if (dateFormat.find("dd/mm") != std::string_view::npos)
+    {
+        day = a;
+        month = b;
+    }
+    else
+    {
+        month = a;
+        day = b;
+    }
+    year = c < 70 ? 2000 + c : 1900 + c;
+    return month >= 1 && month <= 12 && day >= 1 && day <= 31;
+}
+
+std::optional<std::time_t> epochFromCivil(int year, int month, int day, int hour, int minute, int second)
+{
+    std::tm when {};
+    when.tm_year = year - 1900;
+    when.tm_mon = month - 1;
+    when.tm_mday = day;
+    when.tm_hour = hour;
+    when.tm_min = minute;
+    when.tm_sec = second;
+    when.tm_isdst = 0;
+    const std::time_t stamp = timegm(&when);
+    if (stamp == static_cast<std::time_t>(-1))
+        return std::nullopt;
+    return stamp;
+}
+
+} // namespace
+
+std::optional<std::time_t> utcFromTimeAggregate(std::string_view aggregate, std::string_view dateFormat,
+        double tzHoursEast)
+{
+    /* Field 0 is standard time and belongs with the standard date. Treating that
+       civil time as UTC and removing the site offset recovers the UTC instant. */
+    const std::vector<std::string> fields = splitPipe(aggregate);
+    if (fields.size() < 4 || fields[3].find('/') == std::string::npos)
+        return std::nullopt;
+    int hour = 0, minute = 0, second = 0, year = 0, month = 0, day = 0;
+    if (!parseHms(fields[0], hour, minute, second))
+        return std::nullopt;
+    if (!parseCivilDate(fields[3], dateFormat, year, month, day))
+        return std::nullopt;
+    const std::optional<std::time_t> standard = epochFromCivil(year, month, day, hour, minute, second);
+    if (!standard)
+        return std::nullopt;
+    return *standard - static_cast<std::time_t>(std::llround(tzHoursEast * 3600.0));
+}
+
+std::optional<StandardClock> standardClockFromUtc(int year, int month, int day, int hour, int minute, int second,
+        double tzHoursEast)
+{
+    const std::optional<std::time_t> utc = epochFromCivil(year, month, day, hour, minute, second);
+    if (!utc)
+        return std::nullopt;
+    const std::time_t localStamp = *utc + static_cast<std::time_t>(std::llround(tzHoursEast * 3600.0));
+    std::tm local {};
+    if (gmtime_r(&localStamp, &local) == nullptr)
+        return std::nullopt;
+    StandardClock clock;
+    clock.year = local.tm_year + 1900;
+    clock.month = local.tm_mon + 1;
+    clock.day = local.tm_mday;
+    clock.hour = local.tm_hour;
+    clock.minute = local.tm_min;
+    clock.second = local.tm_sec;
+    return clock;
 }
 
 } // namespace atcl

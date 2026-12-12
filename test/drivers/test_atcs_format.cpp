@@ -18,6 +18,12 @@
 
 #include "atcl_format.h"
 
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
+#include <string>
+
 #include <gtest/gtest.h>
 
 TEST(Format, NotAvailableAndBlank)
@@ -234,4 +240,153 @@ TEST(Format, Flag)
     ASSERT_TRUE(no);
     EXPECT_FALSE(*no);
     EXPECT_FALSE(atcl::parseFlag("Maybe"));
+}
+
+namespace
+{
+
+std::time_t utcEpoch(int year, int month, int day, int hour, int minute, int second)
+{
+    std::tm when {};
+    when.tm_year = year - 1900;
+    when.tm_mon = month - 1;
+    when.tm_mday = day;
+    when.tm_hour = hour;
+    when.tm_min = minute;
+    when.tm_sec = second;
+    when.tm_isdst = 0;
+    return timegm(&when);
+}
+
+/* TGta as the controller sends it: standard time, UTC time of day, LAST, standard date, JD.
+   The date is the local calendar day, not the UTC date. */
+std::string aggregateAt(std::time_t utc, double tzHoursEast)
+{
+    const std::time_t localStamp = utc + static_cast<std::time_t>(std::llround(tzHoursEast * 3600.0));
+    std::tm utcTm {};
+    std::tm localTm {};
+    gmtime_r(&utc, &utcTm);
+    gmtime_r(&localStamp, &localTm);
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "%02d:%02d:%02d|%02d:%02d:%02d|00:00:00|%02d/%02d/%02d|0",
+                  localTm.tm_hour, localTm.tm_min, localTm.tm_sec,
+                  utcTm.tm_hour, utcTm.tm_min, utcTm.tm_sec,
+                  localTm.tm_mon + 1, localTm.tm_mday, localTm.tm_year % 100);
+    return buf;
+}
+
+/* What warnIfConfigLooksWrong used to do: timegm(standard date + UTC time of day). */
+std::time_t naiveUtc(const std::string &aggregate)
+{
+    const std::vector<std::string> fields = atcl::splitPipe(aggregate);
+    int hour = 0, minute = 0, second = 0, month = 0, day = 0, year = 0;
+    std::sscanf(fields[1].c_str(), "%d:%d:%d", &hour, &minute, &second);
+    std::sscanf(fields[3].c_str(), "%d/%d/%d", &month, &day, &year);
+    const int fullYear = year < 70 ? 2000 + year : 1900 + year;
+    return utcEpoch(fullYear, month, day, hour, minute, second);
+}
+
+struct ClockCase
+{
+    const char *name;
+    int year;
+    int month;
+    int day;
+    int hour;
+    int minute;
+    int second;
+    double tzHoursEast;
+    bool dateLine;
+};
+
+} // namespace
+
+TEST(Format, TimeAggregateUtcAcrossDateLine)
+{
+    /* The reported host was America/Los_Angeles. The result must not depend on that zone. */
+    const char *previousTz = std::getenv("TZ");
+    const std::string savedTz = previousTz != nullptr ? previousTz : "";
+    const bool hadTz = previousTz != nullptr;
+    setenv("TZ", "America/Los_Angeles", 1);
+    tzset();
+
+    const ClockCase cases[] =
+    {
+        {"pacific just before UTC midnight", 2026, 12, 11, 23, 59, 59, -8.0, false},
+        {"pacific just after UTC midnight", 2026, 12, 12, 0, 0, 1, -8.0, true},
+        {"pacific one second before local midnight", 2026, 12, 12, 7, 59, 59, -8.0, true},
+        {"pacific at local midnight", 2026, 12, 12, 8, 0, 0, -8.0, false},
+        {"east of UTC just before UTC midnight", 2026, 12, 11, 23, 59, 59, 10.0, true},
+        {"east of UTC just after UTC midnight", 2026, 12, 12, 0, 0, 1, 10.0, false},
+        {"half-hour zone just before its date line", 2026, 12, 11, 18, 29, 59, 5.5, false},
+        {"half-hour zone just after its date line", 2026, 12, 11, 18, 30, 0, 5.5, true},
+    };
+
+    for (const ClockCase &item : cases)
+    {
+        SCOPED_TRACE(item.name);
+        const std::time_t host = utcEpoch(item.year, item.month, item.day, item.hour, item.minute, item.second);
+        const std::string aggregate = aggregateAt(host, item.tzHoursEast);
+        const double naive = std::fabs(std::difftime(naiveUtc(aggregate), host));
+        if (item.dateLine)
+            EXPECT_EQ(naive, 86400.0) << aggregate;
+        else
+            EXPECT_EQ(naive, 0.0) << aggregate;
+
+        const auto got = atcl::utcFromTimeAggregate(aggregate, "mm/dd/yy", item.tzHoursEast);
+        ASSERT_TRUE(got) << aggregate;
+        EXPECT_EQ(std::difftime(*got, host), 0.0) << aggregate;
+    }
+
+    /* 2026-12-12 00:53:01 UTC, controller 1 s behind, site -8 h. The log was 86401 s. */
+    const std::time_t host = utcEpoch(2026, 12, 12, 0, 53, 1);
+    const char *aggregate = "16:53:00|00:53:00|00:00:00|12/11/26|0";
+    EXPECT_EQ(std::fabs(std::difftime(naiveUtc(aggregate), host)), 86401.0);
+    const auto got = atcl::utcFromTimeAggregate(aggregate, "mm/dd/yy", -8.0);
+    ASSERT_TRUE(got);
+    EXPECT_EQ(std::difftime(*got, host), -1.0);
+
+    /* Same instant, controller date format dd/mm/yy. 11/12/26 is 11 December, not 12 November. */
+    const std::time_t afterMidnight = utcEpoch(2026, 12, 12, 0, 0, 1);
+    const auto dmy = atcl::utcFromTimeAggregate("16:00:01|00:00:01|00:00:00|11/12/26|0", "dd/mm/yy", -8.0);
+    ASSERT_TRUE(dmy);
+    EXPECT_EQ(*dmy, afterMidnight);
+
+    if (hadTz)
+        setenv("TZ", savedTz.c_str(), 1);
+    else
+        unsetenv("TZ");
+    tzset();
+}
+
+TEST(Format, StandardClockFromUtcAcrossDateLine)
+{
+    const auto pacific = atcl::standardClockFromUtc(2026, 12, 12, 0, 53, 0, -8.0);
+    ASSERT_TRUE(pacific);
+    EXPECT_EQ(pacific->year, 2026);
+    EXPECT_EQ(pacific->month, 12);
+    EXPECT_EQ(pacific->day, 11);
+    EXPECT_EQ(pacific->hour, 16);
+    EXPECT_EQ(pacific->minute, 53);
+    EXPECT_EQ(pacific->second, 0);
+
+    const auto east = atcl::standardClockFromUtc(2026, 12, 11, 18, 30, 0, 5.5);
+    ASSERT_TRUE(east);
+    EXPECT_EQ(east->year, 2026);
+    EXPECT_EQ(east->month, 12);
+    EXPECT_EQ(east->day, 12);
+    EXPECT_EQ(east->hour, 0);
+    EXPECT_EQ(east->minute, 0);
+    EXPECT_EQ(east->second, 0);
+
+    /* The date Push writes, read back, is the original UTC instant. */
+    char date[16];
+    std::snprintf(date, sizeof(date), "%02d/%02d/%02d", pacific->month, pacific->day, pacific->year % 100);
+    EXPECT_STREQ(date, "12/11/26");
+    char aggregate[96];
+    std::snprintf(aggregate, sizeof(aggregate), "%02d:%02d:%02d|00:53:00|00:00:00|%s|0",
+                  pacific->hour, pacific->minute, pacific->second, date);
+    const auto back = atcl::utcFromTimeAggregate(aggregate, "mm/dd/yy", -8.0);
+    ASSERT_TRUE(back);
+    EXPECT_EQ(*back, utcEpoch(2026, 12, 12, 0, 53, 0));
 }

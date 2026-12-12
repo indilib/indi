@@ -229,6 +229,7 @@ class ATCS : public INDI::Telescope
         std::string dateFormat_ = "mm/dd/yy";
         std::string controllerUtc_;
         std::string controllerDate_;
+        std::string controllerTimeAgg_;
         std::string parkMark_ = "No";
         std::string homeDiscovered_ = "No";
         std::string atHome_ = "No";
