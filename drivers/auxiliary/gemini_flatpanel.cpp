@@ -11,7 +11,7 @@ static std::unique_ptr<GeminiFlatpanel> mydriver(new GeminiFlatpanel());
 
 GeminiFlatpanel::GeminiFlatpanel() : LightBoxInterface(this), DustCapInterface(this)
 {
-    setVersion(1, 2);
+    setVersion(1, 3);
 }
 
 const char *GeminiFlatpanel::getDefaultName()
