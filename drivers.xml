@@ -171,6 +171,10 @@
             <driver name="Paramount">indi_paramount_telescope</driver>
             <version>1.6</version>
         </device>
+        <device label="Astrometric ATCS" manufacturer="Astrometric">
+            <driver name="Astrometric ATCS">indi_atcs_telescope</driver>
+            <version>1.2</version>
+        </device>
         <device label="AstroTrac" manufacturer="AstroTrac">
             <driver name="AstroTrac">indi_astrotrac_telescope</driver>
             <version>1.1</version>
