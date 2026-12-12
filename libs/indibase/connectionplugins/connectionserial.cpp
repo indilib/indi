@@ -189,9 +189,10 @@ bool Serial::Connect()
     if (Connect(PortTP[0].getText(), baud) && processHandshake())
         return true;
 
-    // Important, disconnect from port immediately
-    // to release the lock, otherwise another driver will find it busy.
-    tty_disconnect(PortFD);
+    // Release the port immediately, otherwise another driver finds it busy.
+    // Disconnect() also clears PortFD, so a later Disconnect() or Deactivated()
+    // cannot close this descriptor a second time.
+    Disconnect();
 
     // Collect the alternative system ports to try, excluding the port we just attempted.
     std::vector<std::string> systemPorts;
@@ -251,7 +252,8 @@ bool Serial::Connect()
                 // Do not overwrite custom ports because it can be actually cause
                 // temporary failure. For users who use mapped named ports (e.g. /dev/mount), it's not good to override their choice.
                 // So only write to config if the port was a system port.
-                if (m_Permission != IP_RO && std::find(m_SystemPorts.begin(), m_SystemPorts.end(), PortTP[0].getText()) != m_SystemPorts.end())
+                if (m_Permission != IP_RO
+                        && std::find(m_SystemPorts.begin(), m_SystemPorts.end(), PortTP[0].getText()) != m_SystemPorts.end())
                     m_Device->saveConfig(true, INDI::SP::DEVICE_PORT);
 #endif
 
@@ -263,7 +265,7 @@ bool Serial::Connect()
                 return true;
             }
 
-            tty_disconnect(PortFD);
+            Disconnect();
             // sleep randomly anytime between 0.5s and ~1.5s
             // This enables different competing devices to connect
             std::this_thread::sleep_for(std::chrono::milliseconds(500 + (rand() % 1000)));

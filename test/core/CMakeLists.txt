@@ -26,6 +26,24 @@ TARGET_LINK_LIBRARIES(test_tty_eof
 )
 ADD_TEST(test_tty_eof test_tty_eof)
 
+# openpty() is in libutil on FreeBSD and on glibc before 2.34. Linux only, as the pty tests in test/drivers.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+SET (test_tty_exclusive_SRCS
+    test_tty_exclusive.cpp
+)
+ADD_EXECUTABLE(test_tty_exclusive
+    ${test_tty_exclusive_SRCS}
+)
+TARGET_LINK_LIBRARIES(test_tty_exclusive
+    indiclient
+    util
+    ${GTEST_BOTH_LIBRARIES}
+    ${GMOCK_LIBRARIES}
+    ${CMAKE_THREAD_LIBS_INIT}
+)
+ADD_TEST(test_tty_exclusive test_tty_exclusive)
+endif()
+
 SET (test_property_class_SRCS
     test_property_class.cpp
 )

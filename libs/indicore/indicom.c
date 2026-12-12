@@ -1251,6 +1251,25 @@ int tty_connect(const char *device, int bit_rate, int word_size, int parity, int
 
 #endif
 
+#ifndef _WIN32
+/*
+ * TIOCEXCL sets TTY_EXCLUSIVE on the kernel tty. tty_release() does not clear
+ * that flag; it is dropped only when the tty object is freed. A pty slave stays
+ * allocated while its master is open, and the same flag has been reported to
+ * outlive close() on USB serial. The next open in this process then fails with
+ * EBUSY. Clear exclusive mode before close where the platform has TIOCNXCL.
+ */
+static void tty_clear_exclusive(int fd)
+{
+#ifdef TIOCNXCL
+    if (fd >= 0)
+        ioctl(fd, TIOCNXCL);
+#else
+    (void)fd;
+#endif
+}
+#endif
+
 int tty_disconnect(int fd)
 {
     if (fd == -1)
@@ -1260,6 +1279,8 @@ int tty_disconnect(int fd)
     return TTY_ERRNO;
 #else
     int err;
+
+    tty_clear_exclusive(fd);
     tcflush(fd, TCIOFLUSH);
     err = close(fd);
 

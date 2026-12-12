@@ -145,9 +145,8 @@ class FakePrimaLuce
             return m_PortName;
         }
 
-        // tty_connect() puts the port in exclusive mode (TIOCEXCL) and tty_disconnect() does not clear it. A real
-        // serial port is closed completely after a disconnection, which clears it; here the fake keeps its own end
-        // open, so on Linux a second connection would be refused with EBUSY. Clear it as a closed port would be.
+        // The fake keeps its slave fd open across a disconnect. Clear any exclusive
+        // lock still held on that tty before another connection in this process.
         void releasePort()
         {
             ioctl(m_Slave, TIOCNXCL);
