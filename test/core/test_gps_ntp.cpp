@@ -271,7 +271,7 @@ int main(int argc, char **argv)
         rc = RUN_ALL_TESTS();
     else
         fprintf(stderr, "The fake busctl in %s does not run, refusing to test against the real timedate1. "
-                "Set TMPDIR to a directory that allows executables.\n", g_Dir.c_str());
+                        "Set TMPDIR to a directory that allows executables.\n", g_Dir.c_str());
 
     for (const char *name : {"busctl", "ntp", "synchronized", "calls.log", "set_time_fails", "config.xml"})
         std::remove(path(name).c_str());
