@@ -33,11 +33,7 @@
 #include <string>
 #include <unistd.h>
 
-#if defined(__APPLE__) || defined(__OpenBSD__) || defined(__NetBSD__)
-#include <util.h>
-#elif defined(__FreeBSD__)
-#include <libutil.h>
-#else
+#ifdef __linux__
 #include <pty.h>
 #endif
 
@@ -201,6 +197,10 @@ TEST_F(SerialConfigTest, SavingOverCurrentLayoutConfig)
     EXPECT_EQ(savedBaudRate(), "2400");
 }
 
+#ifdef __linux__
+// Lifecycle tests on a pty, Linux only: other platforms do not enforce TIOCEXCL
+// on a pty the same way, and openpty() lives in different headers and libraries.
+//
 // A pty whose master stays open keeps the slave tty allocated. Exclusive mode
 // set by tty_connect() then survives close() unless it is cleared first.
 // A connection-mode change while connected is refused, so the serial fd stays
@@ -468,6 +468,7 @@ TEST_F(SerialLifecycleTest, DisconnectThenDeactivateDoesNotCloseReusedFd)
     EXPECT_NE(fcntl(fd, F_GETFD), -1) << strerror(errno);
     EXPECT_EQ(close(fd), 0);
 }
+#endif // __linux__
 
 }
 
