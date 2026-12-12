@@ -27,6 +27,10 @@ add_executable(TestIndiserverSingleDriver TestIndiserverSingleDriver.cpp ${TestC
 target_link_libraries(TestIndiserverSingleDriver ${GTEST_BOTH_LIBRARIES} ${CMAKE_THREAD_LIBS_INIT})
 gtest_discover_tests(TestIndiserverSingleDriver PROPERTIES TIMEOUT 5)
 
+add_executable(TestIndiserverQueue TestIndiserverQueue.cpp ${TestCommonSources})
+target_link_libraries(TestIndiserverQueue ${GTEST_BOTH_LIBRARIES} ${CMAKE_THREAD_LIBS_INIT})
+gtest_discover_tests(TestIndiserverQueue PROPERTIES TIMEOUT 120)
+
 add_executable(TestClientQueries TestClientQueries.cpp ${TestCommonSources})
 target_link_libraries(TestClientQueries ${GTEST_BOTH_LIBRARIES} ${CMAKE_THREAD_LIBS_INIT})
 gtest_discover_tests(TestClientQueries PROPERTIES TIMEOUT 5)
@@ -39,7 +43,7 @@ add_executable(TestIndiClient TestIndiClient.cpp ${TestCommonSources})
 target_link_libraries(TestIndiClient indiclient ${GTEST_BOTH_LIBRARIES} ${ZLIB_LIBRARY} ${NOVA_LIBRARIES} ${CMAKE_THREAD_LIBS_INIT})
 gtest_discover_tests(TestIndiClient PROPERTIES TIMEOUT 5)
 
-foreach(test_target TestIndiserverSingleDriver TestClientQueries TestIndiSetProp TestIndiClient)
+foreach(test_target TestIndiserverSingleDriver TestIndiserverQueue TestClientQueries TestIndiSetProp TestIndiClient)
     add_dependencies(${test_target} indiserver indi_setprop fakedriver)
 endforeach()
 
