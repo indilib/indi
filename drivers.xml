@@ -193,7 +193,7 @@
         </device>
         <device label="Sky Scan" manufacturer="SkyWatcher">
             <driver name="SynScan">indi_synscan_telescope</driver>
-            <version>0.1</version>
+            <version>2.1</version>
         </device>
         <device label="Losmandy Gemini" manufacturer="Losmandy">
             <driver name="Losmandy Gemini">indi_lx200gemini</driver>
@@ -213,7 +213,7 @@
         </device>
         <device label="SynScan" manufacturer="SkyWatcher">
             <driver name="SynScan">indi_synscan_telescope</driver>
-            <version>2.0</version>
+            <version>2.1</version>
         </device>
         <device label="SynScan Legacy" manufacturer="SkyWatcher">
             <driver name="SynScan Legacy">indi_synscanlegacy_telescope</driver>

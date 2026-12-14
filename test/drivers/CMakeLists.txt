@@ -192,6 +192,21 @@ IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ADD_TEST(test_paramount test_paramount)
 ENDIF()
 
+# SynScan "set current position as park" against a fake hand controller on a pseudo terminal (openpty).
+IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    ADD_EXECUTABLE(test_synscan_park
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/synscandriver.cpp"
+        test_synscan_park.cpp
+    )
+    TARGET_LINK_LIBRARIES(test_synscan_park
+        indidriver
+        util
+        ${GTEST_BOTH_LIBRARIES}
+        ${CMAKE_THREAD_LIBS_INIT}
+    )
+    ADD_TEST(test_synscan_park test_synscan_park)
+ENDIF()
+
 # Excalibur handshake against fake devices on pseudo terminals (openpty).
 IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ADD_EXECUTABLE(test_excalibur
