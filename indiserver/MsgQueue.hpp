@@ -2,6 +2,7 @@
  * Copyright (C) 2007 Elwood C. Downey <ecdowney@clearskyinstitute.com>
                  2013 Jasem Mutlaq <mutlaqja@ikarustech.com>
                  2022 Ludovic Pollet
+                 2026 Axel Pospischil
     This library is free software; you can redistribute it and/or
     modify it under the terms of the GNU Lesser General Public
     License as published by the Free Software Foundation; either
@@ -47,6 +48,8 @@ class MsgQueue: public Collectable
         std::set<SerializedMsg*> readBlocker;     /* The message that block this queue */
 
         std::list<SerializedMsg*> msgq;           /* To send msg queue */
+        std::list<unsigned long> msgqSizes;       /* Size of each message of msgq, as counted when it was queued */
+        unsigned long msgqBytes = 0;              /* Running sum of msgqSizes, what msgQSize() reports */
         std::list<int> incomingSharedBuffers; /* During reception, fds accumulate here */
 
         // Position in the head message
