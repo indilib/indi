@@ -103,6 +103,17 @@ class FakeSerialDevice
             m_Commands.clear();
         }
 
+        // Close the device side, as when a USB serial adapter is unplugged: the driver's reads and writes then fail.
+        void hangUp()
+        {
+            m_Stop = true;
+            if (m_Thread.joinable())
+                m_Thread.join();
+            if (m_Master >= 0)
+                close(m_Master);
+            m_Master = -1;
+        }
+
     private:
         static void makeRaw(int fd)
         {
