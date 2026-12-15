@@ -67,6 +67,8 @@ struct ChoiceField
 
 inline constexpr SetupField kSetupFields[] =
 {
+    /* Set on ATCS_MOTOR_VALUES writes MSsx/MSsy while parked or idle. Drift Trim only
+       computes the next count; the user types it into Steps/rev and presses Set. */
     {"ATCS_MOTOR_VALUES", "STEPS_X", "Steps/rev X", "MGsx", "MSsx", SetupKind::Integer, 1000, 99999998},
     {"ATCS_MOTOR_VALUES", "STEPS_Y", "Steps/rev Y", "MGsy", "MSsy", SetupKind::Integer, 1000, 99999998},
     {"ATCS_MOTOR_VALUES", "VELMAX_X", "VelMax X (\"/s)", "NGvx", "NSvx", SetupKind::Velocity, 0, 200000},

@@ -142,7 +142,10 @@ ATCL_MNEM(kGetPec, "MGpe");
 ATCL_MNEM(kGetPecTrained, "MGpt");
 
 /* Mount configuration. Soft limits, GoTo horizon, and meridian avoidance are writable.
-   Hard-limit and motor setters stay out of this driver. */
+   Hard-limit setters are not named here. Steps/rev setters MSsx and MSsy are not named
+   constants either; the driver sends them from the Motors setup property.
+   The controller stores those two values across a power cycle, so this list adds no
+   separate save command. */
 ATCL_MNEM(kGetAvoidance, "NGam");
 ATCL_MNEM(kSetAvoidance, "NSam");
 ATCL_MNEM(kGetAlignType, "NGat");
