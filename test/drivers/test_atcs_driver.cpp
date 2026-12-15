@@ -17,7 +17,13 @@
 #include <cstring>
 #include <fstream>
 #include <mutex>
+#if defined(__APPLE__) || defined(__OpenBSD__) || defined(__NetBSD__)
+#include <util.h>
+#elif defined(__FreeBSD__)
+#include <libutil.h>
+#else
 #include <pty.h>
+#endif
 #include <string>
 #include <sys/select.h>
 #include <termios.h>
