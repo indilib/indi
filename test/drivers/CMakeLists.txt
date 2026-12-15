@@ -435,8 +435,11 @@ IF(NOT CMAKE_SYSTEM_NAME MATCHES "OpenBSD|FreeBSD|Darwin")
 ENDIF()
 TARGET_LINK_LIBRARIES(test_atcs_driver
     indidriver
-    util
     ${GTEST_BOTH_LIBRARIES}
     ${CMAKE_THREAD_LIBS_INIT}
 )
+# openpty() is in libutil on FreeBSD and on glibc before 2.34. On macOS it is in libSystem.
+IF(NOT APPLE)
+    TARGET_LINK_LIBRARIES(test_atcs_driver util)
+ENDIF()
 ADD_TEST(test_atcs_driver test_atcs_driver)

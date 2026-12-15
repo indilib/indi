@@ -46,6 +46,7 @@ class ATCS : public INDI::Telescope
         bool ISNewSwitch(const char *dev, const char *name, ISState *states, char *names[], int n) override;
         bool ISNewNumber(const char *dev, const char *name, double values[], char *names[], int n) override;
         bool ISNewText(const char *dev, const char *name, char *texts[], char *names[], int n) override;
+        bool ISSnoopDevice(XMLEle *root) override;
 
         bool Handshake() override;
         bool Connect() override;
@@ -135,6 +136,17 @@ class ATCS : public INDI::Telescope
         void finishHomeIfDone();
         void checkAbortEscalation();
         void checkVerifyTimeout();
+        void showVerifyPrompt();
+        bool stepsMotionAllowed(const char * &why) const;
+        long long controllerSteps(int axis) const;
+        void clearDriftInput(IPState state);
+        bool controllerVerifyBlocksSteps();
+        void publishStagedNote();
+        void publishPecTrained();
+        bool messageWritesStagedSteps(double values[], char *names[], int n) const;
+        void clearStepsStage();
+        void readBackSteps();
+        bool handleDriftTrim(double values[], char *names[], int n);
         void rememberTrackMode(const std::string &rate);
         bool sendTrackRateName(const char *name);
         bool applySlewIndex(int index, bool allowUnalignedCap);
@@ -237,7 +249,7 @@ class ATCS : public INDI::Telescope
         std::string homeError_ = "No";
         std::string calBlocking_ = "No";
         std::string pecEnabled_ = "No";
-        std::string pecTrained_ = "No";
+        std::string pecTrained_;
         std::string viewMode_ = "PanRA/Dec";
         std::string viewInvert_ = "No";
         std::string viewMirror_ = "No";
@@ -247,6 +259,11 @@ class ATCS : public INDI::Telescope
         std::string encY_ = "No";
         std::string verifyText_;
         bool verifyPending_ = false;
+        /* Pending steps/rev from Drift Trim. Motors Set writes these when that axis was not edited. */
+        bool stepsStaged_[2] {};
+        bool stepsStageAlert_ {};
+        long long stepsStagedFrom_[2] {};
+        long long stepsStagedTo_[2] {};
         bool atPark_ = false;
         bool autoMove_ = false;
         bool haveSky_ = false;
@@ -356,6 +373,8 @@ class ATCS : public INDI::Telescope
         INDI::PropertySwitch MotorYValidSP {2};
         INDI::PropertySwitch EncPolXSP {2};
         INDI::PropertySwitch EncPolYSP {2};
+        INDI::PropertyNumber DriftTrimNP {2};
+        INDI::PropertyText DriftNoteTP {2};
         INDI::PropertyNumber MotorNP {2};
         INDI::PropertyNumber VelocityNP {6};
         INDI::PropertyNumber GuideRateNP {1};
@@ -399,7 +418,7 @@ class ATCS : public INDI::Telescope
         INDI::PropertySwitch HomeDiscoverSP {1};
         INDI::PropertyNumber LedNP {1};
         INDI::PropertySwitch HomeConfirmSP {2};
-        INDI::PropertyLight PecTrainedLP {1};
+        INDI::PropertyText PecTrainedTP {1};
 
         enum
         {
@@ -414,4 +433,32 @@ class ATCS : public INDI::Telescope
             LIM_AX_U,
             LIM_AX_D
         };
+
+    protected:
+        /* The driver test reads what was published. Clients use the properties. */
+        double publishedStatusSteps(int axis) const
+        {
+            return MotorNP[axis].getValue();
+        }
+        double publishedMotorValueSteps(int axis) const
+        {
+            return MotorValuesNP[axis].getValue();
+        }
+        IPState publishedMotorState() const
+        {
+            return MotorValuesNP.getState();
+        }
+        double publishedDrift(int index) const
+        {
+            return DriftTrimNP[index].getValue();
+        }
+        std::string publishedDriftResult(int axis) const
+        {
+            const char *text = DriftNoteTP[axis].getText();
+            return text != nullptr ? text : "";
+        }
+        IPState publishedDriftResultState() const
+        {
+            return DriftNoteTP.getState();
+        }
 };

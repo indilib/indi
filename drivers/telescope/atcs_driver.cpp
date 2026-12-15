@@ -22,6 +22,7 @@
 #include "atcl_commands.h"
 #include "atcl_format.h"
 #include "atcl_settings_file.h"
+#include "atcl_steps.h"
 #include "atcs_version.h"
 
 #include <connectionplugins/connectionserial.h>
@@ -200,6 +201,15 @@ bool ATCS::initProperties()
     AddTrackMode("TRACK_CUSTOM", "Custom");
 
     INDI::Telescope::initProperties();
+    /* ActiveDeviceTP is a two-slot base member: index 0 is GPS and index 1 is Dome.
+       libindi 2.2.6 and current master both index those slots from initProperties,
+       ISNewText, ISSnoopDevice, and the dome lock, and operator[] uses vector::at.
+       Dropping the GPS element makes the dome slot out of range. Blank the name
+       instead. The controller's own GPS is ATCS_GPS, and ISSnoopDevice drops any
+       external GEOGRAPHIC_COORD or TIME_UTC, including one subscribed before this
+       blank from an older configuration. */
+    if (ActiveDeviceTP.count() > ACTIVE_GPS)
+        ActiveDeviceTP[ACTIVE_GPS].setText("");
     serialConnection->setDefaultBaudRate(Connection::Serial::B_115200);
     tcpConnection->setDefaultPort(atcl::kAtcpPort);
 
@@ -254,7 +264,7 @@ bool ATCS::initProperties()
     PointingFileTP[0].fill("PATH", "File", pointingPath_.c_str());
     PointingFileTP.fill(getDeviceName(), "ATCS_POINTING_FILE", "Pointing File", atcl::kPointingTab, IP_RW, 60, IPS_IDLE);
     SettingsFileTP[0].fill("PATH", "File", settingsPath_.c_str());
-    SettingsFileTP.fill(getDeviceName(), "ATCS_SETTINGS_FILE", "Settings File", TAB_ATCS, IP_RW, 60, IPS_IDLE);
+    SettingsFileTP.fill(getDeviceName(), "ATCS_SETTINGS_FILE", "Settings File", atcl::kSetupTab, IP_RW, 60, IPS_IDLE);
 
     /* Written to the controller only while USB is the live connection. The passcode is also kept
        locally so a later TCP connect can carry it. ATCL2_Client240605.xlsx has no getter for these. */
@@ -336,13 +346,20 @@ bool ATCS::updateProperties()
            from IPS_ALERT. */
         EstopSP.fill(dev, "ATCS_ESTOP", "KILL ALL MOTION", MAIN_CONTROL_TAB, IP_RW, ISR_ATMOST1, 60, IPS_ALERT);
 
-        VerifyTextTP[0].fill("TEXT", "Prompt", "");
+        VerifyTextTP[0].fill("TEXT", "Prompt from Controller", "");
         VerifyTextTP.fill(dev, "ATCS_VERIFY_TEXT", "Verify Prompt", TAB_ATCS, IP_RO, 60, IPS_IDLE);
         VerifyActionSP[0].fill("OK", "OK", ISS_OFF);
         VerifyActionSP[1].fill("CANCEL", "Cancel", ISS_OFF);
         VerifyActionSP.fill(dev, "ATCS_VERIFY_ACTION", "Verify Answer", TAB_ATCS, IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
-        VerifyTimeoutNP[0].fill("TIMEOUT", "Cancel after (s)", "%g", 5, 600, 1, verifyTimeoutSec_);
+        VerifyTimeoutNP[0].fill("TIMEOUT", "Send Cancel after (s)", "%g", 5, 600, 1, verifyTimeoutSec_);
         VerifyTimeoutNP.fill(dev, "ATCS_VERIFY_TIMEOUT", "Verify Timeout", TAB_ATCS, IP_RW, 60, IPS_IDLE);
+        /* Positive arcsec/min means the mount tracks fast. Set only stages the next count. */
+        DriftTrimNP[0].fill("DRIFT_X", "RA/X arcsec/min", "%g", -2000, 2000, 0.001, 0);
+        DriftTrimNP[1].fill("DRIFT_Y", "DEC/Y arcsec/min", "%g", -2000, 2000, 0.001, 0);
+        DriftTrimNP.fill(dev, "ATCS_DRIFT_TRIM", "Drift Trim", atcl::kSetupTab, IP_RW, 60, IPS_IDLE);
+        DriftNoteTP[0].fill("X", "X", "-");
+        DriftNoteTP[1].fill("Y", "Y", "-");
+        DriftNoteTP.fill(dev, "ATCS_DRIFT_RESULT", "Drift Result", atcl::kSetupTab, IP_RO, 60, IPS_IDLE);
 
         ControllerTP[0].fill("ID", "Controller", "");
         ControllerTP.fill(dev, "ATCS_CONTROLLER", "Controller", TAB_ATCS, IP_RO, 60, IPS_IDLE);
@@ -410,7 +427,7 @@ bool ATCS::updateProperties()
         for (int i = 0; i < 6; ++i)
             VelocityNP[i].fill(velName[i], velLabel[i], "%.3f", 0, 36000, 0,
                                atcl::parseAngularRate(*velText[i]).value_or(0));
-        VelocityNP.fill(dev, "ATCS_VELOCITIES", "Velocities (arcsec/s)", MOTION_TAB, IP_RO, 60, IPS_IDLE);
+        VelocityNP.fill(dev, "ATCS_VELOCITIES", "Velocities (\"/s)", MOTION_TAB, IP_RO, 60, IPS_IDLE);
 
         GuideRateNP[0].fill("RATE", "Guide (\")", "%.3f", 0.1, 7200, 0.1, guideRate_);
         GuideRateNP.fill(dev, "ATCS_GUIDE_RATE", "AG Guide Rate", MOTION_TAB, IP_RW, 60, IPS_IDLE);
@@ -478,17 +495,17 @@ bool ATCS::updateProperties()
         AlignTypeSP.fill(dev, "ATCS_ALIGN_TYPE", "Alignment Type", TAB_ATCS, IP_RW, ISR_1OFMANY, 60, IPS_IDLE);
         CalBlockSP[0].fill("YES", "Yes", isYes(calBlocking_) ? ISS_ON : ISS_OFF);
         CalBlockSP[1].fill("NO", "No", isYes(calBlocking_) ? ISS_OFF : ISS_ON);
-        CalBlockSP.fill(dev, "ATCS_CAL_BLOCK", "Calibration Blocking", TAB_ATCS, IP_RW, ISR_1OFMANY, 60, IPS_IDLE);
+        CalBlockSP.fill(dev, "ATCS_CAL_BLOCK", "Cal Blocking", TAB_ATCS, IP_RW, ISR_1OFMANY, 60, IPS_IDLE);
         ConsistSP[0].fill("YES", "Yes", consistOn_ ? ISS_ON : ISS_OFF);
         ConsistSP[1].fill("NO", "No", consistOn_ ? ISS_OFF : ISS_ON);
-        ConsistSP.fill(dev, "ATCS_CONSISTENT_APPROACH", "Consistent Approach", MOTION_TAB, IP_RW, ISR_1OFMANY, 60,
+        ConsistSP.fill(dev, "ATCS_CONSISTENT_APPROACH", "Cons Approach", MOTION_TAB, IP_RW, ISR_1OFMANY, 60,
                        IPS_IDLE);
         ConsistDecSP[0].fill("North", "North", consistDec_ == "South" ? ISS_OFF : ISS_ON);
         ConsistDecSP[1].fill("South", "South", consistDec_ == "South" ? ISS_ON : ISS_OFF);
-        ConsistDecSP.fill(dev, "ATCS_CONSISTENT_DEC", "Consistent Approach Dec", MOTION_TAB, IP_RW, ISR_1OFMANY, 60,
+        ConsistDecSP.fill(dev, "ATCS_CONSISTENT_DEC", "Approach Dec", MOTION_TAB, IP_RW, ISR_1OFMANY, 60,
                           IPS_IDLE);
         ConsistOffsetNP[0].fill("OFFSET", "Offset (arcmin)", "%g", 1, 60, 1, consistOffset_);
-        ConsistOffsetNP.fill(dev, "ATCS_CONSISTENT_OFFSET", "Consistent Approach Offset", MOTION_TAB, IP_RW, 60, IPS_IDLE);
+        ConsistOffsetNP.fill(dev, "ATCS_CONSISTENT_OFFSET", "Approach Offset", MOTION_TAB, IP_RW, 60, IPS_IDLE);
         for (int i = 0; i < 7; ++i)
         {
             char id[2] = {static_cast<char>('1' + i), '\0'};
@@ -523,7 +540,7 @@ bool ATCS::updateProperties()
 
         AlignConfirmSP[0].fill("NO", "Not armed", ISS_ON);
         AlignConfirmSP[1].fill("ARM", "Arm void", ISS_OFF);
-        AlignConfirmSP.fill(dev, "ATCS_ALIGN_CONFIRM", "Void Alignment Arm", TAB_ATCS, IP_RW, ISR_1OFMANY, 60, IPS_IDLE);
+        AlignConfirmSP.fill(dev, "ATCS_ALIGN_CONFIRM", "Void Align Arm", TAB_ATCS, IP_RW, ISR_1OFMANY, 60, IPS_IDLE);
         AlignActionSP[0].fill("VOID", "Void alignment", ISS_OFF);
         AlignActionSP.fill(dev, "ATCS_ALIGN_ACTION", "Void Alignment", TAB_ATCS, IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
 
@@ -552,14 +569,15 @@ bool ATCS::updateProperties()
 
         HomeConfirmSP[0].fill("NO", "Not at the telescope", ISS_ON);
         HomeConfirmSP[1].fill("AT_TELESCOPE", "I am at the telescope", ISS_OFF);
-        HomeConfirmSP.fill(dev, "ATCS_HOME_CONFIRM", "Home Discover Confirm", TAB_ATCS, IP_RW, ISR_1OFMANY, 60, IPS_IDLE);
+        HomeConfirmSP.fill(dev, "ATCS_HOME_CONFIRM", "Discover Confirm", TAB_ATCS, IP_RW, ISR_1OFMANY, 60, IPS_IDLE);
         HomeDiscoverSP[0].fill("DISCOVER", "Discover home indexes", ISS_OFF);
         HomeDiscoverSP.fill(dev, "ATCS_HOME_DISCOVER", "Home Discover", TAB_ATCS, IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
         LedNP[0].fill("LEVEL", "Level (0-8)", "%.0f", 0, 8, 1, ledBrightness_);
         LedNP.fill(dev, "ATCS_LED_BRIGHTNESS", "LED Brightness", TAB_ATCS, IP_RW, 60, IPS_IDLE);
 
-        PecTrainedLP[0].fill("TRAINED", "Trained", pecTrained_ == "Yes" ? IPS_OK : IPS_IDLE);
-        PecTrainedLP.fill(dev, "ATCS_PEC_TRAINED", "PEC Trained", MOTION_TAB, IPS_IDLE);
+        PecTrainedTP[0].fill("STATUS", "Status", "-");
+        PecTrainedTP.fill(dev, "ATCS_PEC_TRAINED", "PEC Training", MOTION_TAB, IP_RO, 60, IPS_IDLE);
+        publishPecTrained();
 
         defineProperty(EstopSP);
         defineProperty(VerifyTextTP);
@@ -590,7 +608,7 @@ bool ATCS::updateProperties()
         /* Defined ahead of the setup groups so they head the Pointing tab. */
         PointingFileSP[0].fill("SAVE", "Save pointing parameters", ISS_OFF);
         PointingFileSP[1].fill("LOAD", "Load pointing parameters", ISS_OFF);
-        PointingFileSP.fill(dev, "ATCS_POINTING_FILE_ACTION", "Pointing Parameters", atcl::kPointingTab, IP_RW, ISR_ATMOST1,
+        PointingFileSP.fill(dev, "ATCS_POINTING_FILE_ACTION", "Pointing Params", atcl::kPointingTab, IP_RW, ISR_ATMOST1,
                             60, IPS_IDLE);
         defineProperty(PointingFileTP);
         defineProperty(PointingFileSP);
@@ -600,6 +618,13 @@ bool ATCS::updateProperties()
         SetupArmSP[1].fill("ARM", "Arm setup writes", ISS_OFF);
         SetupArmSP.fill(dev, "ATCS_SETUP_ARM", "Setup Arm", atcl::kSetupTab, IP_RW, ISR_1OFMANY, 60, IPS_IDLE);
         defineProperty(SetupArmSP);
+        /* Immediately under Setup Arm. A full load still requires the arm. */
+        SettingsFileSP[0].fill("SAVE", "Save all settings", ISS_OFF);
+        SettingsFileSP[1].fill("LOAD", "Load all settings", ISS_OFF);
+        SettingsFileSP.fill(dev, "ATCS_SETTINGS_FILE_ACTION", "All Settings", atcl::kSetupTab, IP_RW, ISR_ATMOST1, 60,
+                            IPS_IDLE);
+        defineProperty(SettingsFileTP);
+        defineProperty(SettingsFileSP);
         for (int g = 0; g < atcl::kSetupGroupCount; ++g)
         {
             INDI::PropertyNumber &np = setupProperty(g);
@@ -613,6 +638,11 @@ bool ATCS::updateProperties()
             }
             np.fill(dev, spec.property, spec.label, spec.tab, IP_RW, 60, IPS_IDLE);
             defineProperty(np);
+            if (g == 0)
+            {
+                defineProperty(DriftTrimNP);
+                defineProperty(DriftNoteTP);
+            }
         }
         for (int c = 0; c < atcl::kChoiceCount; ++c)
         {
@@ -669,12 +699,7 @@ bool ATCS::updateProperties()
         defineProperty(HomeConfirmSP);
         defineProperty(HomeDiscoverSP);
         defineProperty(LedNP);
-        SettingsFileSP[0].fill("SAVE", "Save all settings", ISS_OFF);
-        SettingsFileSP[1].fill("LOAD", "Load all settings", ISS_OFF);
-        SettingsFileSP.fill(dev, "ATCS_SETTINGS_FILE_ACTION", "All Settings", TAB_ATCS, IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
-        defineProperty(SettingsFileTP);
-        defineProperty(SettingsFileSP);
-        defineProperty(PecTrainedLP);
+        defineProperty(PecTrainedTP);
 
         for (int i = 0; i < 4; ++i)
         {
@@ -712,6 +737,11 @@ bool ATCS::updateProperties()
         deleteProperty(VerifyTextTP);
         deleteProperty(VerifyActionSP);
         deleteProperty(VerifyTimeoutNP);
+        deleteProperty(DriftTrimNP);
+        deleteProperty(DriftNoteTP);
+        stepsStaged_[0] = false;
+        stepsStaged_[1] = false;
+        stepsStageAlert_ = false;
         deleteProperty(ControllerTP);
         deleteProperty(LinkTP);
         deleteProperty(MessageTP);
@@ -779,7 +809,7 @@ bool ATCS::updateProperties()
         deleteProperty(HomeConfirmSP);
         deleteProperty(HomeDiscoverSP);
         deleteProperty(LedNP);
-        deleteProperty(PecTrainedLP);
+        deleteProperty(PecTrainedTP);
     }
     return true;
 }
@@ -799,6 +829,8 @@ bool ATCS::saveConfigItems(FILE *fp)
     NetGatewayTP.save(fp);
     if (propsDefined_)
         VerifyTimeoutNP.save(fp);
+    /* Steps/rev, the stage, and drift trim are not saved. A config load must not write
+       MSsx/MSsy. The controller is the source of the count; drift is a one-shot measurement. */
     return true;
 }
 
@@ -847,6 +879,7 @@ void ATCS::onAsync(const atcl::AsyncMessage &message)
         verifyText_ = message.text;
         verifySince_ = std::chrono::steady_clock::now();
         LOGF_WARN("ATCS is asking for confirmation: %s", message.text.c_str());
+        showVerifyPrompt();
         return;
     }
     if (message.kind == atcl::AsyncKind::Syntax)
@@ -1728,7 +1761,16 @@ void ATCS::warnIfConfigLooksWrong()
                   startPosition_.c_str());
 
     if (!stepsX_.empty() || !stepsY_.empty())
-        LOGF_INFO("Motor steps/rev X=%s Y=%s (expected about 7,560 for a 7560:1 drive).", stepsX_.c_str(), stepsY_.c_str());
+    {
+        long long stepsXCount = 0;
+        long long stepsYCount = 0;
+        const bool xOk = atcl::isWholeSteps(atcl::parseNumber(stepsX_).value_or(0), stepsXCount) && stepsXCount > 0;
+        const bool yOk = atcl::isWholeSteps(atcl::parseNumber(stepsY_).value_or(0), stepsYCount) && stepsYCount > 0;
+        if (xOk && yOk)
+            LOGF_INFO("%s", atcl::formatMotorStepsLog(stepsXCount, stepsYCount).c_str());
+        else
+            LOGF_INFO("Motor steps/rev X=%s Y=%s.", stepsX_.c_str(), stepsY_.c_str());
+    }
 
     /* TGta's date is the standard (local) date. Its UTC field is only a time of day. */
     if (!controllerTimeAgg_.empty())
@@ -1952,6 +1994,10 @@ bool ATCS::Connect()
 
 bool ATCS::Disconnect()
 {
+    stepsStaged_[0] = false;
+    stepsStaged_[1] = false;
+    stepsStageAlert_ = false;
+    publishStagedNote();
     shutdownLink();
     link_.reset();
     session_.reset();
@@ -2206,6 +2252,25 @@ void ATCS::publishCoordinates()
     }
 }
 
+void ATCS::publishPecTrained()
+{
+    if (PecTrainedTP.count() < 1)
+        return;
+    const char *text = "-";
+    IPState state = IPS_IDLE;
+    if (isYes(pecTrained_))
+    {
+        text = "Trained";
+        state = IPS_OK;
+    }
+    else if (atcl::iequals(pecTrained_, "No"))
+        text = "Not trained";
+    PecTrainedTP[0].setText(text);
+    PecTrainedTP.setState(state);
+    if (propsDefined_)
+        PecTrainedTP.apply();
+}
+
 void ATCS::publishStatus()
 {
     if (!propsDefined_)
@@ -2292,8 +2357,7 @@ void ATCS::publishStatus()
     HomeTimeoutNP.setState(IPS_OK);
     HomeTimeoutNP.apply();
 
-    PecTrainedLP[0].setState(isYes(pecTrained_) ? IPS_OK : IPS_IDLE);
-    PecTrainedLP.apply();
+    publishPecTrained();
     if (isYes(pecEnabled_) != (getPECState() == PEC_ON))
         setPECState(isYes(pecEnabled_) ? PEC_ON : PEC_OFF);
 
@@ -2320,17 +2384,7 @@ void ATCS::publishStatus()
     TimeStatusTP.apply();
     publishGps();
 
-    if (verifyPending_)
-    {
-        VerifyTextTP[0].setText(verifyText_.c_str());
-        VerifyTextTP.setState(IPS_BUSY);
-    }
-    else
-    {
-        VerifyTextTP[0].setText("");
-        VerifyTextTP.setState(IPS_IDLE);
-    }
-    VerifyTextTP.apply();
+    showVerifyPrompt();
 
     publishUnalignedCoords();
 }
@@ -2556,6 +2610,7 @@ void ATCS::checkVerifyTimeout()
     execOk(atcl::kVerifyCancel);
     verifyPending_ = false;
     verifyText_.clear();
+    showVerifyPrompt();
 }
 
 bool ATCS::ReadScopeStatus()
@@ -3241,6 +3296,218 @@ bool ATCS::setLedBrightness(int target)
     return true;
 }
 
+void ATCS::showVerifyPrompt()
+{
+    if (!propsDefined_)
+        return;
+    if (verifyPending_)
+    {
+        VerifyTextTP[0].setText(verifyText_.c_str());
+        VerifyTextTP.setState(IPS_BUSY);
+    }
+    else
+    {
+        VerifyTextTP[0].setText("");
+        VerifyTextTP.setState(IPS_IDLE);
+    }
+    VerifyTextTP.apply();
+}
+
+bool ATCS::stepsMotionAllowed(const char * &why) const
+{
+    if (homePhase_ != HomePhase::Idle || manualNs_ || manualWe_)
+    {
+        why = "The mount is moving. Steps/rev can change only while parked or idle, with tracking, slewing, and GoTo stopped.";
+        return false;
+    }
+    if (TrackState == SCOPE_PARKED || TrackState == SCOPE_IDLE)
+    {
+        why = nullptr;
+        return true;
+    }
+    why = "Steps/rev can change only while the mount is parked or idle. Stop tracking, slewing, and GoTo, then set the value again.";
+    return false;
+}
+
+long long ATCS::controllerSteps(int axis) const
+{
+    if (axis < 0 || axis > 1)
+        return 0;
+    double value = setupValue_[axis];
+    if (value < 1.0)
+    {
+        const std::string &text = axis == 0 ? stepsX_ : stepsY_;
+        if (auto parsed = atcl::parseInteger(text))
+            value = static_cast<double>(*parsed);
+    }
+    long long steps = 0;
+    if (!atcl::isWholeSteps(value, steps) || steps <= 0)
+        return 0;
+    return steps;
+}
+
+void ATCS::clearDriftInput(IPState state)
+{
+    if (DriftTrimNP.count() < 2)
+        return;
+    for (int i = 0; i < 2; ++i)
+        DriftTrimNP[i].setValue(0);
+    DriftTrimNP.setState(state);
+    if (propsDefined_)
+        DriftTrimNP.apply();
+}
+
+bool ATCS::controllerVerifyBlocksSteps()
+{
+    if (verifyPending_)
+    {
+        LOG_ERROR("Steps/rev not changed. Answer the controller's verify prompt on the ATCS tab first.");
+        return true;
+    }
+    return false;
+}
+
+void ATCS::publishStagedNote()
+{
+    if (!propsDefined_ || DriftNoteTP.count() < 2)
+        return;
+    const char *axisName[2] = {"X", "Y"};
+    for (int axis = 0; axis < 2; ++axis)
+    {
+        if (!stepsStaged_[axis])
+        {
+            DriftNoteTP[axis].setText("-");
+            continue;
+        }
+        const std::string text = atcl::formatStepsStageLine(axisName[axis], stepsStagedFrom_[axis], stepsStagedTo_[axis]);
+        DriftNoteTP[axis].setText(text.c_str());
+    }
+    if (!stepsStaged_[0] && !stepsStaged_[1])
+        stepsStageAlert_ = false;
+    const IPState state = (!stepsStaged_[0] && !stepsStaged_[1]) ? IPS_IDLE
+                          : (stepsStageAlert_ ? IPS_ALERT : IPS_BUSY);
+    DriftNoteTP.setState(state);
+    DriftNoteTP.apply();
+}
+
+bool ATCS::messageWritesStagedSteps(double values[], char *names[], int n) const
+{
+    for (int k = 0; k < n; ++k)
+    {
+        if (names[k] == nullptr)
+            continue;
+        int axis = -1;
+        if (std::strcmp(names[k], "STEPS_X") == 0)
+            axis = 0;
+        else if (std::strcmp(names[k], "STEPS_Y") == 0)
+            axis = 1;
+        if (axis < 0 || !stepsStaged_[axis])
+            continue;
+        long long submitted = 0;
+        if (!atcl::isWholeSteps(values[k], submitted))
+            continue;
+        if (submitted == controllerSteps(axis))
+            return true;
+    }
+    return false;
+}
+
+void ATCS::clearStepsStage()
+{
+    stepsStaged_[0] = false;
+    stepsStaged_[1] = false;
+    stepsStageAlert_ = false;
+    publishStagedNote();
+}
+
+void ATCS::readBackSteps()
+{
+    const char *getMnem[2] = {atcl::kGetStepsX, atcl::kGetStepsY};
+    std::string *stored[2] = {&stepsX_, &stepsY_};
+    for (int axis = 0; axis < 2; ++axis)
+    {
+        std::string reply;
+        if (!readText(getMnem[axis], reply))
+        {
+            LOGF_ERROR("Steps/rev %s read-back (%s) failed.", axis == 0 ? "X" : "Y", getMnem[axis]);
+            continue;
+        }
+        *stored[axis] = reply;
+        if (auto parsed = atcl::parseInteger(reply))
+            setupValue_[axis] = static_cast<double>(*parsed);
+    }
+    if (propsDefined_ && MotorValuesNP.count() >= 2)
+    {
+        MotorValuesNP[0].setValue(setupValue_[0]);
+        MotorValuesNP[1].setValue(setupValue_[1]);
+    }
+    if (propsDefined_ && MotorNP.count() >= 2)
+    {
+        MotorNP[0].setValue(setupValue_[0]);
+        MotorNP[1].setValue(setupValue_[1]);
+        MotorNP.apply();
+    }
+}
+
+bool ATCS::handleDriftTrim(double values[], char *names[], int n)
+{
+    if (!propsDefined_)
+        return true;
+    DriftTrimNP.update(values, names, n);
+
+    const double drift[2] = {DriftTrimNP[0].getValue(), DriftTrimNP[1].getValue()};
+    const long long current[2] = {controllerSteps(0), controllerSteps(1)};
+    long long requested[2] = {current[0], current[1]};
+    bool change[2] = {false, false};
+    bool anyInput = false;
+
+    for (int axis = 0; axis < 2; ++axis)
+    {
+        if (std::fabs(drift[axis]) <= 1e-6)
+            continue;
+        anyInput = true;
+        const double rateError = atcl::rateErrorFromDriftArcsecPerMin(drift[axis]);
+        const long long proposed = atcl::stepsForRateError(current[axis], rateError);
+        if (proposed < 0)
+        {
+            LOGF_ERROR("Drift trim %s could not be turned into a steps/rev count. Nothing was sent.",
+                       axis == 0 ? "X" : "Y");
+            clearDriftInput(IPS_ALERT);
+            return true;
+        }
+        if (proposed == current[axis])
+            continue;
+        std::string why;
+        if (!atcl::explainStepsProposal(current[axis], proposed, why))
+        {
+            LOGF_ERROR("Drift trim %s not staged. %s Nothing was sent.", axis == 0 ? "X" : "Y", why.c_str());
+            clearDriftInput(IPS_ALERT);
+            return true;
+        }
+        requested[axis] = proposed;
+        change[axis] = true;
+    }
+
+    clearDriftInput(IPS_OK);
+    if (!anyInput || (!change[0] && !change[1]))
+    {
+        clearStepsStage();
+        LOG_INFO("Drift trim cleared.");
+        return true;
+    }
+
+    stepsStageAlert_ = false;
+    for (int axis = 0; axis < 2; ++axis)
+    {
+        stepsStaged_[axis] = change[axis];
+        stepsStagedFrom_[axis] = current[axis];
+        stepsStagedTo_[axis] = requested[axis];
+    }
+    publishStagedNote();
+    LOGF_INFO("%s", atcl::formatDriftStagedLog(change[0], requested[0], change[1], requested[1]).c_str());
+    return true;
+}
+
 bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char *names[], int n)
 {
     if (dev != nullptr && std::strcmp(dev, getDeviceName()) == 0)
@@ -3371,6 +3638,8 @@ bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char 
             LOGF_INFO("UT1-UTC is %+.3f s.", ut1Sec_);
             return true;
         }
+        if (propsDefined_ && DriftTrimNP.isNameMatch(name))
+            return handleDriftTrim(values, names, n);
         for (int g = 0; g < atcl::kSetupGroupCount; ++g)
         {
             INDI::PropertyNumber &np = setupProperty(g);
@@ -3381,13 +3650,108 @@ bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char 
                 np.setState(IPS_ALERT);
                 np.apply();
                 LOGF_WARN("%s not changed. %s", atcl::kSetupGroups[g].label, why);
+                if (std::strcmp(atcl::kSetupGroups[g].property, "ATCS_MOTOR_VALUES") == 0
+                        && messageWritesStagedSteps(values, names, n))
+                {
+                    stepsStageAlert_ = true;
+                    publishStagedNote();
+                }
                 return true;
             }
             double previous[64] {};
             const int count = atcl::kSetupGroups[g].count;
             for (int i = 0; i < count; ++i)
                 previous[i] = np[i].getValue();
+            bool named[2] = {false, false};
+            double rawIn[2] = {0, 0};
+            for (int k = 0; k < n; ++k)
+            {
+                if (names[k] == nullptr)
+                    continue;
+                int axis = -1;
+                if (std::strcmp(names[k], "STEPS_X") == 0)
+                    axis = 0;
+                else if (std::strcmp(names[k], "STEPS_Y") == 0)
+                    axis = 1;
+                if (axis < 0)
+                    continue;
+                named[axis] = true;
+                rawIn[axis] = values[k];
+            }
             np.update(values, names, n);
+            bool stepsChanged = false;
+            bool stepsRejected = false;
+            bool refusedStagedNow = false;
+            bool otherChanged = false;
+            long long stepsFrom[2] = {0, 0};
+            bool stepsAxis[2] = {false, false};
+            bool stepsFromStage[2] = {false, false};
+            for (int i = 0; i < count; ++i)
+            {
+                const atcl::SetupField &field = atcl::kSetupFields[atcl::kSetupGroups[g].begin + i];
+                const bool steps = std::strcmp(field.element, "STEPS_X") == 0 || std::strcmp(field.element, "STEPS_Y") == 0;
+                if (!steps)
+                {
+                    if (std::fabs(np[i].getValue() - previous[i]) >= 0.001)
+                        otherChanged = true;
+                    continue;
+                }
+                const int axis = std::strcmp(field.element, "STEPS_Y") == 0 ? 1 : 0;
+                if (!named[axis])
+                    continue;
+                long long submitted = 0;
+                std::string why;
+                const long long current = static_cast<long long>(std::llround(previous[i]));
+                const char *motion = nullptr;
+                bool stagedTarget = false;
+                if (!atcl::isWholeSteps(rawIn[axis], submitted))
+                    why = "Steps/rev must be a whole number.";
+                else
+                {
+                    long long target = submitted;
+                    if (submitted == current && stepsStaged_[axis])
+                    {
+                        target = stepsStagedTo_[axis];
+                        stagedTarget = true;
+                    }
+                    else if (submitted == current)
+                        continue;
+                    if (atcl::explainStepsProposal(current, target, why) && stepsMotionAllowed(motion) && !verifyPending_)
+                    {
+                        np[i].setValue(static_cast<double>(target));
+                        stepsChanged = true;
+                        stepsAxis[axis] = true;
+                        stepsFrom[axis] = current;
+                        stepsFromStage[axis] = stagedTarget;
+                        continue;
+                    }
+                    if (why.empty() && motion != nullptr)
+                        why = motion;
+                    else if (why.empty() && verifyPending_)
+                        why = "Answer the controller's verify prompt on the ATCS tab first.";
+                    else if (why.empty())
+                        why = "The mount is not parked or idle.";
+                }
+                if (!why.empty())
+                {
+                    LOGF_ERROR("Steps/rev %s not changed. %s Nothing was sent.", axis == 0 ? "X" : "Y", why.c_str());
+                    np[i].setValue(previous[i]);
+                    stepsRejected = true;
+                    if (stagedTarget)
+                    {
+                        stepsStageAlert_ = true;
+                        refusedStagedNow = true;
+                    }
+                }
+            }
+            if (!stepsChanged && !otherChanged)
+            {
+                np.setState(stepsRejected ? IPS_ALERT : IPS_OK);
+                np.apply();
+                if (stepsStageAlert_)
+                    publishStagedNote();
+                return true;
+            }
             if (!applySetupGroup(g, previous))
             {
                 for (int i = 0; i < count; ++i)
@@ -3395,11 +3759,38 @@ bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char 
                 np.setState(IPS_ALERT);
                 np.apply();
                 LOG_ERROR("A setup value was rejected. The previous values are restored.");
+                if (stepsFromStage[0] || stepsFromStage[1])
+                {
+                    stepsStageAlert_ = true;
+                    publishStagedNote();
+                }
                 return true;
             }
-            np.setState(IPS_OK);
+            if (stepsChanged)
+            {
+                readBackSteps();
+                for (int i = 0; i < count && i < 2; ++i)
+                    np[i].setValue(setupValue_[atcl::kSetupGroups[g].begin + i]);
+                for (int axis = 0; axis < 2; ++axis)
+                {
+                    if (!stepsAxis[axis])
+                        continue;
+                    const std::string warning = atcl::formatStepsChangedWarning(axis == 0 ? "X" : "Y", stepsFrom[axis],
+                                                controllerSteps(axis));
+                    LOGF_WARN("%s", warning.c_str());
+                    stepsStaged_[axis] = false;
+                }
+                refreshAlignState();
+                if (!refusedStagedNow)
+                    stepsStageAlert_ = false;
+                publishStagedNote();
+            }
+            else if (stepsStageAlert_)
+                publishStagedNote();
+            np.setState(stepsRejected ? IPS_ALERT : IPS_OK);
             np.apply();
-            LOGF_INFO("%s saved on the controller.", atcl::kSetupGroups[g].label);
+            if (!stepsChanged)
+                LOGF_INFO("%s saved on the controller.", atcl::kSetupGroups[g].label);
             return true;
         }
         if (VerifyTimeoutNP.isNameMatch(name))
@@ -3835,6 +4226,8 @@ bool ATCS::ISNewSwitch(const char *dev, const char *name, ISState *states, char 
             {
                 execOk(ok ? atcl::kVerifyOk : atcl::kVerifyCancel);
                 verifyPending_ = false;
+                verifyText_.clear();
+                showVerifyPrompt();
                 LOGF_INFO("Verify %s.", ok ? "OK" : "Cancel");
             }
             VerifyActionSP.setState(IPS_OK);
@@ -4134,7 +4527,12 @@ bool ATCS::ISNewSwitch(const char *dev, const char *name, ISState *states, char 
             const bool on = PECStateSP[PEC_ON].getState() == ISS_ON;
             if (on && !isYes(pecTrained_))
             {
-                LOG_ERROR("PEC is not trained. Train it in Maestro. Playback was not enabled.");
+                LOG_ERROR("PEC is not trained. Playback was not enabled.");
+                /* setPECState does not redraw the switch when playback was already off. */
+                PECStateSP.reset();
+                PECStateSP[PEC_OFF].setState(ISS_ON);
+                PECStateSP.setState(IPS_OK);
+                PECStateSP.apply();
                 setPECState(PEC_OFF);
                 return true;
             }
@@ -4241,10 +4639,38 @@ bool ATCS::writeNetworkText(INDI::PropertyText &tp, char *texts[], char *names[]
     return true;
 }
 
+bool ATCS::ISSnoopDevice(XMLEle *root)
+{
+    /* These two properties are the GPS snoops. Ignore them so an external GPS
+       cannot replace the controller clock or site. Dome park still reaches the base. */
+    if (root != nullptr)
+    {
+        const char *propName = findXMLAttValu(root, "name");
+        if (propName != nullptr && (std::strcmp(propName, "GEOGRAPHIC_COORD") == 0 || std::strcmp(propName, "TIME_UTC") == 0))
+            return true;
+    }
+    return INDI::Telescope::ISSnoopDevice(root);
+}
+
 bool ATCS::ISNewText(const char *dev, const char *name, char *texts[], char *names[], int n)
 {
     if (dev != nullptr && std::strcmp(dev, getDeviceName()) == 0)
     {
+        if (ActiveDeviceTP.isNameMatch(name))
+        {
+            ActiveDeviceTP.update(texts, names, n);
+            if (ActiveDeviceTP.count() > ACTIVE_GPS)
+                ActiveDeviceTP[ACTIVE_GPS].setText("");
+            ActiveDeviceTP.setState(IPS_OK);
+            ActiveDeviceTP.apply();
+            if (ActiveDeviceTP.count() > ACTIVE_DOME)
+            {
+                IDSnoopDevice(ActiveDeviceTP[ACTIVE_DOME].getText(), "DOME_PARK");
+                IDSnoopDevice(ActiveDeviceTP[ACTIVE_DOME].getText(), "DOME_SHUTTER");
+            }
+            saveConfig(ActiveDeviceTP);
+            return true;
+        }
         if (NetAddressTP.isNameMatch(name))
             return writeNetworkText(NetAddressTP, texts, names, n, "HSi4", false);
         if (NetSubnetTP.isNameMatch(name))
