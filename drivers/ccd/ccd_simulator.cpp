@@ -1306,6 +1306,11 @@ bool CCDSim::ISNewSwitch(const char * dev, const char * name, ISState * states, 
 
 bool CCDSim::watchDirectory()
 {
+    // Start a fresh list: a new location replaces the old one's files rather
+    // than adding to them, and a location that fails leaves none.
+    m_AllFiles.clear();
+    m_RemainingFiles.clear();
+
     DIR* dirp = opendir(DirectoryTP[0].getText());
     if (dirp == nullptr)
     {
@@ -2046,6 +2051,11 @@ bool CCDSim::loadNextImage()
 {
     if (m_RemainingFiles.empty())
         m_RemainingFiles = m_AllFiles;
+    if (m_RemainingFiles.empty())
+    {
+        LOGF_ERROR("No images to load from directory %s", DirectoryTP[0].getText());
+        return false;
+    }
     const std::string filename = m_RemainingFiles[0];
     m_RemainingFiles.pop_front();
 
