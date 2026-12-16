@@ -358,6 +358,21 @@ IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ADD_TEST(test_wanderer_eta test_wanderer_eta)
 ENDIF()
 
+# Sunobserver eADC against a fake eADC on a pseudo terminal (openpty).
+IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    ADD_EXECUTABLE(test_sunobserver_eadc
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/auxiliary/sunobserver_eadc.cpp"
+        test_sunobserver_eadc.cpp
+    )
+    TARGET_LINK_LIBRARIES(test_sunobserver_eadc
+        indidriver
+        util
+        ${GTEST_BOTH_LIBRARIES}
+        ${CMAKE_THREAD_LIBS_INIT}
+    )
+    ADD_TEST(test_sunobserver_eadc test_sunobserver_eadc)
+ENDIF()
+
 # PrimaLuceLab Esatto and Esatto Arco against a fake device on a pseudo terminal (openpty).
 ADD_EXECUTABLE(test_primaluca_esatto_arco
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/focuser/primalucacommandset.cpp"
