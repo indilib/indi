@@ -52,6 +52,9 @@
 #define MC_GOTO_FAST            0x02    // send 24 bit target
 #define MC_SET_POS_GUIDERATE    0x06    // use the 2 byte CelestronTrackRates to set the rate
 #define MC_SET_NEG_GUIDERATE    0x07    // for Southern hemisphere, track mode EQ_S
+// Maximum custom (variable) axis rate in arcsec/s for MC_SET_POS|NEG_GUIDERATE. The rate is sent as
+// rate * 4 in 16 bits and must stay below the CELESTRON_TRACK_RATE codes, so 16383 * 4 = 0xFFFC is the limit.
+#define CELESTRON_MAX_CUSTOM_RATE 16383.0
 #define MC_LEVEL_START          0x0b    // move to switch position
 #define MC_PEC_RECORD_START     0x0C    // n/a          Ack     Start recording PEC position
 #define MC_PEC_PLAYBACK         0x0D    // 8 bits       Ack     Start(01)/stop(00) PEC playback
@@ -173,7 +176,7 @@ typedef struct SimData
     double az;
     double alt;
     CELESTRON_SLEW_RATE slewRate;
-    CELESTRON_TRACK_MODE trackMode;
+    CELESTRON_TRACK_MODE trackMode = CTM_EQN;
     CELESTRON_GPS_STATUS gpsStatus;
     bool isSlewing;
     uint32_t foc_position = 20000;
@@ -321,6 +324,11 @@ class CelestronDriver
         // set the tracking rate, sidereal, solar or lunar
         bool set_track_rate(CELESTRON_TRACK_RATE rate, CELESTRON_TRACK_MODE mode);
 
+        // set custom signed rates in arcsec/s on both motors, using the variable rate commands.
+        // The primary axis is azimuth for Alt-Az mounts and RA for equatorial mounts, the
+        // secondary axis is altitude or Dec. Rates are clamped to +/- CELESTRON_MAX_CUSTOM_RATE.
+        bool set_custom_track_rate(double primaryRate, double secondaryRate);
+
         // focuser commands
         bool foc_exists();      // read version
         int foc_position();     // read position, return -1 if failed
@@ -367,6 +375,7 @@ class CelestronDriver
                             bool ascii_cmd, bool ascii_resp);
         size_t send_passthrough(int dest, int cmd_id, const char *payload,
                                 size_t payload_len, char *resp, size_t response_len);
+        bool set_axis_rate(int dev, double rate);
 
         char response[MAX_RESP_SIZE];
         bool simulation = false;
