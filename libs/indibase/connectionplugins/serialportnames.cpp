@@ -172,6 +172,7 @@ std::vector<std::string> list(const std::string &root)
     std::vector<std::string> result;
     for (const auto &node : nodes(root))
         result.push_back(stableName(node, root));
+    std::sort(result.begin(), result.end());
     return result;
 }
 

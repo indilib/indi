@@ -286,7 +286,7 @@ bool Serial::Connect()
         search.busyPorts = 0;
         for (const auto &port : systemPorts)
         {
-            LOGF_DEBUG("Trying connecting to %s @ %d ...", port.c_str(), baud);
+            LOGF_INFO("Trying connecting to %s @ %d ...", port.c_str(), baud);
             if (Connect(port.c_str(), baud) && processHandshake())
             {
                 search.searching = false;

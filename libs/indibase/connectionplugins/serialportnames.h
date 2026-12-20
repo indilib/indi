@@ -36,7 +36,7 @@ namespace Connection
 {
 namespace SerialPorts
 {
-/** All USB serial ports, each under its stable name. */
+/** All USB serial ports, each under its stable name, sorted by name (so the order doesn't follow ttyUSB numbers). */
 std::vector<std::string> list(const std::string &root = "");
 
 /**

@@ -77,18 +77,21 @@ class FakeSystem
 
         // A USB serial adapter at USB socket (e.g. "3-3"), as udev and the kernel present it.
         // serial empty = the adapter reports no serial number. byIdName empty = no by-id link points to it.
+        // interfaceNumber: the USB interface of this port (adapters with several ports have one per port).
         void addAdapter(const std::string &tty, const std::string &socket, const std::string &vid, const std::string &pid,
-                        const std::string &serial, const std::string &product, const std::string &byIdName)
+                        const std::string &serial, const std::string &product, const std::string &byIdName,
+                        int interfaceNumber = 0)
         {
             const std::string usb = m_Root + "/sys/devices/pci0000:00/0000:00:14.0/usb3/" + socket;
-            const std::string interface = usb + "/" + socket + ":1.0";
+            const std::string n = std::to_string(interfaceNumber);
+            const std::string interface = usb + "/" + socket + ":1." + n;
             fs::create_directories(interface + "/" + tty);
             writeFile(usb + "/idVendor", vid);
             writeFile(usb + "/idProduct", pid);
             writeFile(usb + "/product", product);
             if (!serial.empty())
                 writeFile(usb + "/serial", serial);
-            writeFile(interface + "/bInterfaceNumber", "00");
+            writeFile(interface + "/bInterfaceNumber", "0" + n);
 
             fs::create_directories(m_Root + "/sys/class/tty/" + tty);
             link(interface + "/" + tty, m_Root + "/sys/class/tty/" + tty + "/device");
@@ -96,14 +99,15 @@ class FakeSystem
             writeFile(dev(tty), "");
             if (!byIdName.empty())
                 link("../../" + tty, byId(byIdName));
-            link("../../" + tty, byPath(socket));
+            link("../../" + tty, byPath(socket, interfaceNumber));
             link("../../" + tty, m_Root + "/dev/serial/by-path/pci-0000:00:14.0-usbv2-0:" + usbPortPath(socket) +
-                 ":1.0-port0");
+                 ":1." + n + "-port0");
         }
 
-        std::string byPath(const std::string &socket) const
+        std::string byPath(const std::string &socket, int interfaceNumber = 0) const
         {
-            return m_Root + "/dev/serial/by-path/pci-0000:00:14.0-usb-0:" + usbPortPath(socket) + ":1.0-port0";
+            return m_Root + "/dev/serial/by-path/pci-0000:00:14.0-usb-0:" + usbPortPath(socket) + ":1." +
+                   std::to_string(interfaceNumber) + "-port0";
         }
 
         std::string byId(const std::string &name) const
@@ -222,11 +226,62 @@ TEST(SerialPortNamesTest, listShowsStableNames)
     // Custom udev names are not listed twice.
     fake.link("ttyUSB3", fake.dev("ttyUSB_excalibur"));
 
+    // Sorted by name.
     const std::vector<std::string> expected =
     {
-        fake.byId(MOUNT_BY_ID), fake.byId(PPBA_BY_ID), fake.byPath("3-1.2.1"), fake.byPath("3-3")
+        fake.byId(PPBA_BY_ID), fake.byId(MOUNT_BY_ID), fake.byPath("3-1.2.1"), fake.byPath("3-3")
     };
     EXPECT_EQ(SerialPorts::list(fake.root()), expected);
+}
+
+TEST(SerialPortNamesTest, listOrderDoesNotFollowKernelNumbers)
+{
+    // The same adapters, numbered in another order by the kernel (another boot), give the same list.
+    FakeSystem boot1, boot2;
+    addStellarMate(boot1);
+    boot2.addAdapter("ttyUSB3", "3-1.4", "10c4", "ea60", "0059b092d833f1118be3945f30d20014",
+                     "CP2102N USB to UART Bridge Controller", MOUNT_BY_ID);
+    boot2.addAdapter("ttyUSB2", "3-1.1", "0403", "6015", "PPBA8VSOTK", "PPBADV Gen2C", PPBA_BY_ID);
+    boot2.addAdapter("ttyUSB1", "3-1.2.1", "1a86", "7523", "", "USB Serial", CH340_BY_ID);
+    boot2.addAdapter("ttyUSB0", "3-3", "1a86", "7523", "", "USB Serial", "");
+
+    std::vector<std::string> list1, list2;
+    for (const auto &port : SerialPorts::list(boot1.root()))
+        list1.push_back(port.substr(boot1.root().size()));
+    for (const auto &port : SerialPorts::list(boot2.root()))
+        list2.push_back(port.substr(boot2.root().size()));
+    EXPECT_EQ(list1, list2);
+}
+
+TEST(SerialPortNamesTest, acmDeviceWithoutSerialUsesUsbSocket)
+{
+    // CDC-ACM devices (e.g. Arduino-type controllers) appear as ttyACM<n>; without a serial number only by-path is
+    // stable.
+    FakeSystem fake;
+    fake.addAdapter("ttyACM0", "3-2", "2341", "0043", "", "Arduino Uno", "usb-Arduino_Uno-if00");
+    fake.addAdapter("ttyACM1", "3-4", "2e8a", "000a", "E6614C311B7A8E25", "Pico",
+                    "usb-Raspberry_Pi_Pico_E6614C311B7A8E25-if00");
+
+    EXPECT_EQ(SerialPorts::stableName(fake.dev("ttyACM0"), fake.root()), fake.byPath("3-2"));
+    EXPECT_EQ(SerialPorts::stableName(fake.dev("ttyACM1"), fake.root()),
+              fake.byId("usb-Raspberry_Pi_Pico_E6614C311B7A8E25-if00"));
+    EXPECT_EQ(SerialPorts::nameToSave(fake.dev("ttyACM0"), fake.root()), fake.byPath("3-2"));
+}
+
+TEST(SerialPortNamesTest, multiInterfaceAdapterUsesByIdPerInterface)
+{
+    // An adapter with two ports (e.g. FTDI FT2232) has one serial number but one interface per port; udev gives each
+    // interface its own by-id link, so both ports keep a unique stable name.
+    FakeSystem fake;
+    fake.addAdapter("ttyUSB0", "3-2", "0403", "6010", "FT9ABCDE", "Dual RS232-HS",
+                    "usb-FTDI_Dual_RS232-HS_FT9ABCDE-if00-port0", 0);
+    fake.addAdapter("ttyUSB1", "3-2", "0403", "6010", "FT9ABCDE", "Dual RS232-HS",
+                    "usb-FTDI_Dual_RS232-HS_FT9ABCDE-if01-port0", 1);
+
+    EXPECT_EQ(SerialPorts::stableName(fake.dev("ttyUSB0"), fake.root()),
+              fake.byId("usb-FTDI_Dual_RS232-HS_FT9ABCDE-if00-port0"));
+    EXPECT_EQ(SerialPorts::stableName(fake.dev("ttyUSB1"), fake.root()),
+              fake.byId("usb-FTDI_Dual_RS232-HS_FT9ABCDE-if01-port0"));
 }
 
 TEST(SerialPortNamesTest, isSocketNameOnlyForByPath)
@@ -652,7 +707,8 @@ TEST(SerialAutoSearchTest, failedSearchLogsOneSummaryOnly)
     EXPECT_EQ(countContaining(messages, "was not found on 3 port(s)"), 1) << all;
     EXPECT_EQ(countContaining(messages, "found a port in use by another driver"), 1) << all;
     EXPECT_EQ(countContaining(messages, "(2 attempt(s) found a port in use"), 1) << all;
-    EXPECT_EQ(countContaining(messages, "[INFO] Trying connecting"), 0) << all;
+    // Each attempt is shown: both ports twice and the saved port once more.
+    EXPECT_EQ(countContaining(messages, "[INFO] Trying connecting"), 5) << all;
     EXPECT_EQ(countContaining(messages, "[WARNING] Port "), 0) << all;
     // Only the first attempt on the saved port reports its error.
     EXPECT_EQ(countContaining(messages, "[ERROR] Failed to connect"), 1) << all;
