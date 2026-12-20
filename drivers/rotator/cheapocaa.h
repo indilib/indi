@@ -81,7 +81,7 @@ class CheapoCAA : public INDI::Rotator
         bool setHomeDirection(unsigned int direction);
         bool setHomeOnPowerUp(unsigned int enable);
         bool rotatorReady(bool update = false);
-    
+
         // Properties
         INDI::PropertyText FWversionTP{1};
         INDI::PropertySwitch RotatorSpeedSP{3};

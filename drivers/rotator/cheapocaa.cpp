@@ -926,7 +926,7 @@ bool CheapoCAA::readSettings()
 
         // Wrap Protection
         memset(resp, '\0', sizeof(resp));
-    
+
         if (sendGetCommand(CCAA_CMD_RWP, resp))
         {
             float position;
