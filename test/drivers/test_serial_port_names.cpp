@@ -358,8 +358,12 @@ class TestSerial : public Connection::Serial
     public:
         explicit TestSerial(INDI::DefaultDevice *device) : Connection::Serial(device) {}
 
+        // Replace the system ports found by Refresh() with the test's own. Refresh() scanned the real /dev: with
+        // exactly one real port it puts that port into PortTP when the configured one is gone, so put the configured
+        // port back, or the test would open the real device and send its handshake there.
         void useSystemPorts(const std::vector<std::string> &ports)
         {
+            PortTP[0].setText(m_ConfigPort);
             m_SystemPorts = ports;
             SystemPortSP.resize(0);
             for (const auto &port : ports)
@@ -505,7 +509,8 @@ TEST(SerialAutoSearchTest, savedPortGoneFindsDeviceAndKeepsAutoSearch)
     FakeSerialDevice other(false), device(true);
     ASSERT_FALSE(other.port().empty());
     ASSERT_FALSE(device.port().empty());
-    writeConfiguration("/dev/ttyUSB_gone_" + std::to_string(getpid()));
+    const std::string gone = "/dev/ttyUSB_gone_" + std::to_string(getpid());
+    writeConfiguration(gone);
 
     bool connected, autoSearch;
     std::string port;
@@ -515,6 +520,7 @@ TEST(SerialAutoSearchTest, savedPortGoneFindsDeviceAndKeepsAutoSearch)
         driver.ISGetProperties(nullptr);
         driver.serial->useSystemPorts({other.port(), device.port()});
         driver.enableAutoSearch();
+        ASSERT_EQ(std::string(driver.serial->port()), gone) << "The test would open a real port";
         connected = driver.connectNow();
         port = driver.serial->port();
         autoSearch = driver.serial->autoSearchEnabled();
@@ -599,7 +605,8 @@ TEST(SerialAutoSearchTest, failedSearchLogsOneSummaryOnly)
     ASSERT_FALSE(taken.port().empty());
     int takenFd = -1;
     ASSERT_EQ(tty_connect(taken.port().c_str(), 9600, 8, 0, 1, &takenFd), TTY_OK);
-    writeConfiguration("/dev/ttyUSB_gone_" + std::to_string(getpid()));
+    const std::string gone = "/dev/ttyUSB_gone_" + std::to_string(getpid());
+    writeConfiguration(gone);
 
     bool connected;
     std::vector<std::string> messages;
@@ -609,6 +616,12 @@ TEST(SerialAutoSearchTest, failedSearchLogsOneSummaryOnly)
         driver.ISGetProperties(nullptr);
         driver.serial->useSystemPorts({silent.port(), taken.port()});
         driver.enableAutoSearch();
+        if (std::string(driver.serial->port()) != gone)
+        {
+            captured.finish();
+            tty_disconnect(takenFd);
+            FAIL() << "The test would open a real port: " << driver.serial->port();
+        }
         connected = driver.connectNow();
         messages = captured.finish();
     }
@@ -622,6 +635,7 @@ TEST(SerialAutoSearchTest, failedSearchLogsOneSummaryOnly)
     EXPECT_EQ(countContaining(messages, "Starting Auto Search"), 1) << all;
     EXPECT_EQ(countContaining(messages, "was not found on 3 port(s)"), 1) << all;
     EXPECT_EQ(countContaining(messages, "found a port in use by another driver"), 1) << all;
+    EXPECT_EQ(countContaining(messages, "(2 attempt(s) found a port in use"), 1) << all;
     EXPECT_EQ(countContaining(messages, "[INFO] Trying connecting"), 0) << all;
     EXPECT_EQ(countContaining(messages, "[WARNING] Port "), 0) << all;
     // Only the first attempt on the saved port reports its error.
