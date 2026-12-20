@@ -52,7 +52,7 @@ LX200_OnStep::LX200_OnStep() : LX200Generic(), WI(this), RotatorInterface(this)
     currentCatalog    = LX200_STAR_C;
     currentSubCatalog = 0;
 
-    setVersion(1, 33);   // don't forget to update libindi/drivers.xml
+    setVersion(1, 34);   // don't forget to update libindi/drivers.xml
 
     setLX200Capability(LX200_HAS_TRACKING_FREQ | LX200_HAS_SITES | LX200_HAS_ALIGNMENT_TYPE | LX200_HAS_PULSE_GUIDING |
                        LX200_HAS_PRECISE_TRACKING_FREQ);
@@ -2328,6 +2328,30 @@ bool LX200_OnStep::ReadScopeStatus()
                     else
                     {
                         TrackState = SCOPE_PARKING;
+                    }
+                }
+                // A home move we started runs until OnStep reports the mount at home ('H') and not slewing. Seen on
+                // OnStepX 10.27p: "nNphgaEo150" while moving home (with 'N', so not reported as a goto), one
+                // "nNpeaEW150" just before arriving, then "nNpeHaEo150" at home. Without this TELESCOPE_HOME stays
+                // busy forever. An aborted home move is ended in Abort().
+                if (HomeSP.getState() == IPS_BUSY)
+                {
+                    const auto homeSeconds = std::chrono::duration_cast<std::chrono::seconds>(
+                                                 std::chrono::steady_clock::now() - m_HomeStartTime).count();
+                    if (strstr(OSStat, "H") && strstr(OSStat, "N"))
+                    {
+                        LOG_INFO("Mount is at its home position.");
+                        HomeSP.reset();
+                        HomeSP.setState(IPS_OK);
+                        HomeSP.apply();
+                    }
+                    else if (homeSeconds >= m_HomeTimeoutSeconds)
+                    {
+                        LOGF_ERROR("OnStep did not report the mount at home within %d seconds, homing failed.",
+                                   m_HomeTimeoutSeconds);
+                        HomeSP.reset();
+                        HomeSP.setState(IPS_ALERT);
+                        HomeSP.apply();
                     }
                 }
                 PrintTrackState();
@@ -5620,6 +5644,25 @@ bool LX200_OnStep::setUTCOffset(double offset)
     return result;
 }
 
+bool LX200_OnStep::Abort()
+{
+    if (!LX200Generic::Abort())
+        return false;
+
+    // :Q# also stops a home move. The base class doesn't end TELESCOPE_HOME, which would then stay busy.
+    // OnStepX 10.27p (MLAstro One, with home sensors) then reports the mount at home ('H', Dec 90) although it
+    // stopped partway, so its position is wrong. Go Home again searched the sensors and reached the real home.
+    if (HomeSP.getState() == IPS_BUSY)
+    {
+        LOG_WARN("Homing aborted. OnStep may now report the mount at home although it stopped before reaching it: "
+                 "use Go Home again (or move the mount home and use Set Home) before the next goto.");
+        HomeSP.reset();
+        HomeSP.setState(IPS_ALERT);
+        HomeSP.apply();
+    }
+    return true;
+}
+
 IPState LX200_OnStep::ExecuteHomeAction(TelescopeHomeAction action)
 {
     // Homing, Cold and Warm Init
@@ -5628,6 +5671,9 @@ IPState LX200_OnStep::ExecuteHomeAction(TelescopeHomeAction action)
         case HOME_GO:
             if(!sendOnStepCommandBlind(":hC#"))
                 return IPS_ALERT;
+            // Ended in ReadScopeStatus() when OnStep reports the mount at home.
+            m_HomeStartTime = std::chrono::steady_clock::now();
+            LOG_INFO("Moving the mount to its home position...");
             return IPS_BUSY;
 
         case HOME_SET:

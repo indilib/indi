@@ -193,6 +193,7 @@ class LX200_OnStep : public LX200Generic, public INDI::WeatherInterface, public 
         virtual void getBasicData() override;
         virtual bool Park() override;
         virtual bool UnPark() override;
+        virtual bool Abort() override;
         virtual bool SetCurrentPark() override;
         virtual bool SetDefaultPark() override;
         virtual bool SetTrackEnabled(bool enabled) override;
@@ -455,6 +456,10 @@ class LX200_OnStep : public LX200Generic, public INDI::WeatherInterface, public 
         // A park that OnStep reports neither as parked ('P') nor as failed ('F') within this time ends with an error.
         int m_ParkTimeoutSeconds { 300 };
         std::chrono::steady_clock::time_point m_ParkStartTime;
+        // A home move (:hC#) runs until OnStep reports the mount at home ('H') and not slewing. It fails when it is
+        // aborted, or if the mount isn't at home within this time.
+        int m_HomeTimeoutSeconds { 300 };
+        std::chrono::steady_clock::time_point m_HomeStartTime;
 
     private:
         int currentCatalog;
