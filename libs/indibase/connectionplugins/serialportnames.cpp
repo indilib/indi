@@ -208,6 +208,11 @@ bool sameDevice(const std::string &a, const std::string &b)
     return !target.empty() && target == canonical(b);
 }
 
+bool isSocketName(const std::string &port, const std::string &root)
+{
+    return startsWith(port, root + BY_PATH);
+}
+
 bool isKernelNode(const std::string &port)
 {
     struct stat st;
@@ -218,7 +223,7 @@ std::vector<std::string> searchOrder(const std::vector<std::string> &ports, cons
                                      const std::string &knownType, const std::string &root)
 {
     const std::string type = knownType.empty() ? adapterType(configuredPort, root) : knownType;
-    const bool byPath = startsWith(configuredPort, root + BY_PATH);
+    const bool byPath = isSocketName(configuredPort, root);
     std::vector<std::string> ordered = ports;
     if (!type.empty())
         std::stable_partition(ordered.begin(), ordered.end(), [&](const std::string & port)
@@ -228,7 +233,7 @@ std::vector<std::string> searchOrder(const std::vector<std::string> &ports, cons
     else if (byPath)
         std::stable_partition(ordered.begin(), ordered.end(), [&](const std::string & port)
     {
-        return startsWith(port, root + BY_PATH);
+        return isSocketName(port, root);
     });
     return ordered;
 }
@@ -266,6 +271,11 @@ bool sameDevice(const std::string &a, const std::string &b)
 }
 
 bool isKernelNode(const std::string &)
+{
+    return false;
+}
+
+bool isSocketName(const std::string &, const std::string &)
 {
     return false;
 }

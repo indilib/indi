@@ -64,6 +64,12 @@ bool sameDevice(const std::string &a, const std::string &b);
 bool isKernelNode(const std::string &port);
 
 /**
+ * True for a /dev/serial/by-path/ link: the port is saved under its USB socket because the adapter has no unique
+ * serial number, so the device is found under another name if it is moved to another socket.
+ */
+bool isSocketName(const std::string &port, const std::string &root = "");
+
+/**
  * Order in which an auto search tries @a ports: ports with the same adapter type first (@a knownType, else the
  * type of the adapter now at @a configuredPort). If neither is known and @a configuredPort is a by-path link (a
  * device without a unique serial number), the other by-path ports first. Each group keeps its order.

@@ -229,6 +229,18 @@ TEST(SerialPortNamesTest, listShowsStableNames)
     EXPECT_EQ(SerialPorts::list(fake.root()), expected);
 }
 
+TEST(SerialPortNamesTest, isSocketNameOnlyForByPath)
+{
+    FakeSystem fake;
+    addStellarMate(fake);
+    fake.link("ttyUSB3", fake.dev("ttyUSB_excalibur"));
+
+    EXPECT_TRUE(SerialPorts::isSocketName(fake.byPath("3-3"), fake.root()));
+    EXPECT_FALSE(SerialPorts::isSocketName(fake.byId(MOUNT_BY_ID), fake.root()));
+    EXPECT_FALSE(SerialPorts::isSocketName(fake.dev("ttyUSB0"), fake.root()));
+    EXPECT_FALSE(SerialPorts::isSocketName(fake.dev("ttyUSB_excalibur"), fake.root()));
+}
+
 TEST(SerialPortNamesTest, adapterTypeReadsUsbIds)
 {
     FakeSystem fake;
@@ -501,11 +513,13 @@ class QuietStdout
 
 }
 
-TEST(SerialAutoSearchTest, savedPortGoneFindsDeviceAndKeepsAutoSearch)
+TEST(SerialAutoSearchTest, savedPortGoneFindsDeviceThenAutoSearchOff)
 {
     // The saved port no longer exists (renumbered or renamed) and the user switched auto search on (not saved).
-    // Auto search must find the device and stay enabled, also in the saved configuration, so the next renumbering
-    // is handled the same way after a restart.
+    // Auto search must find the device and save its port. The port it was found on is not a USB socket (by-path)
+    // name, so auto search is switched off again, also in the saved configuration, as before: a device that is
+    // switched off must not make every later session probe the other ports. (Socket names keep it on, see
+    // isSocketNameOnlyForByPath; a pseudo terminal can't have one.)
     FakeSerialDevice other(false), device(true);
     ASSERT_FALSE(other.port().empty());
     ASSERT_FALSE(device.port().empty());
@@ -529,8 +543,8 @@ TEST(SerialAutoSearchTest, savedPortGoneFindsDeviceAndKeepsAutoSearch)
     ASSERT_TRUE(connected);
     EXPECT_EQ(port, device.port());
     EXPECT_EQ(savedPort(), device.port());
-    EXPECT_TRUE(autoSearch) << "Auto search was switched off after it found the device";
-    EXPECT_EQ(savedAutoSearchIndex(), 0) << "Auto search is not saved as enabled";
+    EXPECT_FALSE(autoSearch) << "Auto search stayed on after it found the device on a port that is not a socket name";
+    EXPECT_EQ(savedAutoSearchIndex(), 1) << "Auto search is not saved as disabled";
 }
 
 // Driver messages (INDI XML on stdout) of everything run inside, as "[LEVEL] text" lines.

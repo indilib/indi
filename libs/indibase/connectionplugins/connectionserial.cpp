@@ -300,8 +300,7 @@ bool Serial::Connect()
                 PortTP.apply();
 
 #ifdef __linux__
-                // Save the port under a name that survives a reboot. Auto search stays enabled (also in the
-                // configuration), so the device is found again if it is moved to another USB socket.
+                // Save the port under a name that survives a reboot.
                 if (m_Permission != IP_RO)
                 {
                     useStablePortName(PortTP, m_Device->getDeviceName());
@@ -310,8 +309,19 @@ bool Serial::Connect()
                         m_Device->saveConfig(true, INDI::SP::DEVICE_PORT);
                         m_ConfigPort = PortTP[0].getText();
                     }
-                    m_Device->saveConfig(true, AutoSearchSP.getName());
                 }
+
+                // Keep auto search only for a device saved under its USB socket (no unique serial number): it is found
+                // again after being moved to another socket. A by-id name follows the device, so switch auto search
+                // off as before: a device that is off or unplugged then doesn't make every session probe the
+                // other ports.
+                if (!SerialPorts::isSocketName(PortTP[0].getText()))
+                {
+                    AutoSearchSP[INDI::DefaultDevice::INDI_ENABLED].setState(ISS_OFF);
+                    AutoSearchSP[INDI::DefaultDevice::INDI_DISABLED].setState(ISS_ON);
+                    AutoSearchSP.apply();
+                }
+                m_Device->saveConfig(true, AutoSearchSP.getName());
 #else
                 // Do not overwrite custom ports because it can be actually cause
                 // temporary failure. For users who use mapped named ports (e.g. /dev/mount), it's not good to override their choice.
