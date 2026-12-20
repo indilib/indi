@@ -1,0 +1,395 @@
+/*
+    Tests for custom tracking in the Celestron GPS driver, against a fake hand controller on a pseudo terminal.
+
+    The fake hand controller is a CPC Deluxe (model 17) with a NexStar+ hand controller, firmware 5.35, aligned
+    in Alt-Az. Commands and replies follow Celestron's NexStar Communication Protocol (v1.2): one-letter commands
+    answered with "#"-terminated replies, "T<mode>" to set the track mode, and the 8-byte passthrough command
+    "P <len> <dev> <id> <data...> <reply len>" for the motor controllers. Custom tracking uses the variable-rate
+    passthrough commands 6 (positive) and 7 (negative) with the rate in quarter arcseconds per second.
+
+    SPDX-License-Identifier: LGPL-2.1-or-later
+*/
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <unistd.h>
+#include <vector>
+
+#include "fake_serial_device.h"
+#include "indilogger.h"
+#include "drivers/telescope/celestrongps.h"
+
+namespace
+{
+
+const char *DEVICE_NAME = "Mock Celestron GPS";
+
+// Length of a command from its first byte: passthrough commands are 8 bytes, "Kx" and "T<mode>" 2, set location
+// and set time 9, the GoTo and sync commands 10 (16-bit) or 18 (precise), everything else one letter.
+size_t celestronFramer(const std::string &received, size_t &start)
+{
+    start = 0;
+    if (received.empty())
+        return 0;
+
+    size_t length = 1;
+    switch (received[0])
+    {
+        case 'P':
+            length = 8;
+            break;
+        case 'K':
+        case 'T':
+            length = 2;
+            break;
+        case 'W':
+        case 'H':
+        case 'I':
+            length = 9;
+            break;
+        case 'R':
+        case 'B':
+        case 'S':
+            length = 10;
+            break;
+        case 'r':
+        case 'b':
+        case 's':
+            length = 18;
+            break;
+    }
+    return received.size() >= length ? length : 0;
+}
+
+class FakeHandController
+{
+    public:
+        // While true, "L" (GoTo in progress) answers 1.
+        std::atomic<bool> slewing {false};
+
+        std::string reply(const std::string &command)
+        {
+            switch (command[0])
+            {
+                case 'K':
+                    return command.substr(1, 1) + "#";
+                case 'V':
+                    return std::string("\x05\x23#", 3);        // version 5.35
+                case 'v':
+                    return std::string("\x11#", 2);            // NexStar
+                case 'm':
+                    return std::string("\x11#", 2);            // CPC Deluxe
+                case 'J':
+                    return std::string("\x01#", 2);            // aligned
+                case 't':
+                    return std::string("\x01#", 2);            // Alt-Az
+                case 'w':
+                    return std::string(8, '\0') + "#";
+                case 'h':
+                case 'i':
+                    return std::string("\x14\x00\x00\x0c\x14\x1a\x02\x00#", 9);
+                case 'e':
+                    return "40000000,10000000#";                // RA 6 h, Dec 22.5 degrees
+                case 'z':
+                    return "40000000,20000000#";                // Az 90 degrees, Alt 45 degrees
+                case 'L':
+                    return slewing ? "1#" : "0#";
+                case 'p':
+                    return "W#";
+                case 'P':
+                    return passthroughReply(command);
+                default:
+                    return "#";
+            }
+        }
+
+    private:
+        // A passthrough reply is the requested number of bytes and "#".
+        static std::string passthroughReply(const std::string &command)
+        {
+            const uint8_t device = command[2];
+            const uint8_t id = command[3];
+            const size_t length = static_cast<uint8_t>(command[7]);
+            if (id == 0xfe && (device == 0x10 || device == 0x11))
+                return std::string("\x07\x0b#", 3);            // motor controller version 7.11
+            return std::string(length, '\0') + "#";             // no focuser, PEC not indexed, guide rate 0
+        }
+};
+
+// Variable-rate passthrough command for one axis (0x10 RA/Az, 0x11 Dec/Alt), rate in arcsec/s.
+std::string axisRate(uint8_t device, double rate)
+{
+    const uint16_t value = static_cast<uint16_t>(std::abs(rate) * 4 + 0.5);
+    const char command[8] = {'P', 3, static_cast<char>(device), static_cast<char>(rate < 0 ? 0x07 : 0x06),
+                             static_cast<char>(value >> 8), static_cast<char>(value & 0xff), 0, 0
+                            };
+    return std::string(command, 8);
+}
+
+std::string trackMode(char mode)
+{
+    return std::string("T") + mode;
+}
+
+class CelestronUnderTest : public CelestronGPS
+{
+    public:
+        CelestronUnderTest()
+        {
+            setDeviceName(DEVICE_NAME);
+            ISGetProperties(nullptr);
+        }
+
+        bool connectTo(const std::string &port)
+        {
+            std::vector<char> portText(port.begin(), port.end());
+            portText.push_back('\0');
+            char *texts[1] = {portText.data()};
+            setText("DEVICE_PORT", "PORT", texts);
+            // A failed connection must not scan the real serial ports.
+            setSwitch("DEVICE_AUTO_SEARCH", "INDI_DISABLED");
+            setSwitch("CONNECTION", "CONNECT");
+            return isConnected();
+        }
+
+        void setSwitch(const char *property, const char *element)
+        {
+            ISState states[1] = {ISS_ON};
+            char *names[1] = {const_cast<char *>(element)};
+            ISNewSwitch(getDeviceName(), property, states, names, 1);
+        }
+
+        void setTrackRates(double ra, double de)
+        {
+            double values[2] = {ra, de};
+            char *names[2] = {const_cast<char *>("TRACK_RATE_RA"), const_cast<char *>("TRACK_RATE_DE")};
+            ISNewNumber(getDeviceName(), "TELESCOPE_TRACK_RATE", values, names, 2);
+        }
+
+        void gotoRaDec(double ra, double dec)
+        {
+            double values[2] = {ra, dec};
+            char *names[2] = {const_cast<char *>("RA"), const_cast<char *>("DEC")};
+            ISNewNumber(getDeviceName(), "EQUATORIAL_EOD_COORD", values, names, 2);
+        }
+
+        // Turn tracking off, select Custom and set the rates, then turn tracking on.
+        void startCustomTracking(double ra, double de)
+        {
+            setSwitch("TELESCOPE_TRACK_STATE", "TRACK_OFF");
+            setSwitch("TELESCOPE_TRACK_MODE", "TRACK_CUSTOM");
+            setTrackRates(ra, de);
+            setSwitch("TELESCOPE_TRACK_STATE", "TRACK_ON");
+        }
+
+        TelescopeStatus trackState() const
+        {
+            return TrackState;
+        }
+
+        int trackMode()
+        {
+            return TrackModeSP.findOnSwitchIndex();
+        }
+
+        bool offersCustomTracking()
+        {
+            return TrackModeSP.findWidgetByName("TRACK_CUSTOM") != nullptr;
+        }
+
+        double trackRate(int axis) const
+        {
+            return TrackRateNP[axis].getValue();
+        }
+
+        double horizontal(int element) const
+        {
+            return HorizontalCoordsNP[element].getValue();
+        }
+
+    private:
+        void setText(const char *property, const char *element, char *texts[1])
+        {
+            char *names[1] = {const_cast<char *>(element)};
+            ISNewText(getDeviceName(), property, texts, names, 1);
+        }
+};
+
+class CelestronGPSTest : public ::testing::Test
+{
+    protected:
+        FakeHandController handController;
+        FakeSerialDevice device{[this](const std::string & command)
+            {
+                return handController.reply(command);
+            }, celestronFramer};
+        CelestronUnderTest driver;
+
+        void SetUp() override
+        {
+            ASSERT_GE(device.driverFD(), 0);
+            ASSERT_TRUE(driver.connectTo(ttyname(device.driverFD())));
+            device.clear();
+        }
+
+        void TearDown() override
+        {
+            driver.setSwitch("CONNECTION", "DISCONNECT");
+        }
+};
+
+}
+
+TEST_F(CelestronGPSTest, offersCustomTrackingAndReadsAzAlt)
+{
+    EXPECT_TRUE(driver.offersCustomTracking());
+    // Alt-Az: the axes stand still at the default rates.
+    EXPECT_DOUBLE_EQ(driver.trackRate(AXIS_RA), 0);
+    EXPECT_DOUBLE_EQ(driver.trackRate(AXIS_DE), 0);
+
+    ASSERT_TRUE(driver.ReadScopeStatus());
+    std::vector<std::string> commands = device.commands();
+    EXPECT_NE(std::find(commands.begin(), commands.end(), "z"), commands.end()) << "HORIZONTAL_COORD was not read";
+    EXPECT_NEAR(driver.horizontal(0), 90.0, 1e-6);
+    EXPECT_NEAR(driver.horizontal(1), 45.0, 1e-6);
+}
+
+TEST_F(CelestronGPSTest, customTrackingSwitchesMountTrackingOffAndSendsTheAxisRates)
+{
+    driver.setSwitch("TELESCOPE_TRACK_STATE", "TRACK_OFF");
+    driver.setSwitch("TELESCOPE_TRACK_MODE", "TRACK_CUSTOM");
+    driver.setTrackRates(60, -30);
+    // Choosing the mode and the rates while tracking is off sends nothing.
+    EXPECT_EQ(device.commands(), std::vector<std::string>({trackMode(0)}));
+
+    device.clear();
+    driver.setSwitch("TELESCOPE_TRACK_STATE", "TRACK_ON");
+    EXPECT_EQ(device.commands(), std::vector<std::string>({trackMode(0), axisRate(0x10, 60), axisRate(0x11, -30)}));
+    EXPECT_EQ(driver.trackState(), INDI::Telescope::SCOPE_TRACKING);
+
+    // A rate change while custom tracking sends only the rates.
+    device.clear();
+    driver.setTrackRates(120.25, -45);
+    EXPECT_EQ(device.commands(), std::vector<std::string>({axisRate(0x10, 120.25), axisRate(0x11, -45)}));
+}
+
+TEST_F(CelestronGPSTest, siderealGivesTrackingBackToTheHandController)
+{
+    driver.startCustomTracking(60, 30);
+
+    device.clear();
+    driver.setSwitch("TELESCOPE_TRACK_MODE", "TRACK_SIDEREAL");
+    EXPECT_EQ(device.commands(), std::vector<std::string>({axisRate(0x10, 0), axisRate(0x11, 0), trackMode(1)}));
+    EXPECT_EQ(driver.trackState(), INDI::Telescope::SCOPE_TRACKING);
+}
+
+TEST_F(CelestronGPSTest, abortStopsTheCustomRatesFirst)
+{
+    driver.startCustomTracking(60, 30);
+
+    device.clear();
+    driver.setSwitch("TELESCOPE_ABORT_MOTION", "ABORT");
+    std::vector<std::string> commands = device.commands();
+    ASSERT_GE(commands.size(), 2u);
+    EXPECT_EQ(commands[0], axisRate(0x10, 0));
+    EXPECT_EQ(commands[1], axisRate(0x11, 0));
+    EXPECT_EQ(driver.trackState(), INDI::Telescope::SCOPE_IDLE);
+}
+
+// A GoTo with Custom selected stops the rates, and custom tracking resumes when the slew completes. The driver
+// must then be tracking: it used to stay in SLEWING, so the GoTo never completed and later rates were not sent.
+TEST_F(CelestronGPSTest, gotoResumesCustomTrackingWhenTheSlewCompletes)
+{
+    driver.startCustomTracking(60, 30);
+
+    device.clear();
+    handController.slewing = true;
+    driver.gotoRaDec(6.1, 22.5);
+    std::vector<std::string> commands = device.commands();
+    ASSERT_GE(commands.size(), 3u);
+    EXPECT_EQ(commands[0], axisRate(0x10, 0));
+    EXPECT_EQ(commands[1], axisRate(0x11, 0));
+    EXPECT_EQ(commands[2][0], 'r') << "the slew must follow the stopped rates";
+    EXPECT_EQ(driver.trackState(), INDI::Telescope::SCOPE_SLEWING);
+
+    // Still slewing: nothing is sent to the axes.
+    device.clear();
+    ASSERT_TRUE(driver.ReadScopeStatus());
+    for (const auto &command : device.commands())
+        EXPECT_NE(command[0], 'T');
+    EXPECT_EQ(driver.trackState(), INDI::Telescope::SCOPE_SLEWING);
+
+    device.clear();
+    handController.slewing = false;
+    ASSERT_TRUE(driver.ReadScopeStatus());
+    commands = device.commands();
+    auto modeOff = std::find(commands.begin(), commands.end(), trackMode(0));
+    ASSERT_NE(modeOff, commands.end()) << "the mount's own tracking was not switched off";
+    ASSERT_GE(commands.end() - modeOff, 3);
+    EXPECT_EQ(*(modeOff + 1), axisRate(0x10, 60));
+    EXPECT_EQ(*(modeOff + 2), axisRate(0x11, 30));
+    EXPECT_EQ(driver.trackState(), INDI::Telescope::SCOPE_TRACKING);
+
+    // A later rate change reaches the mount.
+    device.clear();
+    driver.setTrackRates(90, 30);
+    EXPECT_EQ(device.commands(), std::vector<std::string>({axisRate(0x10, 90), axisRate(0x11, 30)}));
+}
+
+// Connecting and loading the configuration must not move the mount. A configuration saved with Custom selected
+// is loaded while the hand controller tracks by itself: no command may reach the motors, the mode stays Sidereal
+// and the saved rates are kept for when Custom is selected.
+TEST_F(CelestronGPSTest, loadingTheConfigurationDoesNotStartCustomTracking)
+{
+    driver.setSwitch("TELESCOPE_TRACK_STATE", "TRACK_OFF");
+    driver.setSwitch("TELESCOPE_TRACK_MODE", "TRACK_CUSTOM");
+    driver.setTrackRates(360, -180);
+    driver.setSwitch("CONFIG_PROCESS", "CONFIG_SAVE");
+    driver.setTrackRates(0, 0);
+
+    // On connect the hand controller reports its own tracking (Alt-Az), so Custom is not running.
+    driver.setSwitch("CONNECTION", "DISCONNECT");
+    driver.setSwitch("CONNECTION", "CONNECT");
+    ASSERT_TRUE(driver.isConnected());
+    EXPECT_EQ(driver.trackMode(), INDI::Telescope::TRACK_SIDEREAL);
+    EXPECT_EQ(driver.trackState(), INDI::Telescope::SCOPE_TRACKING);
+
+    device.clear();
+    driver.setSwitch("CONFIG_PROCESS", "CONFIG_LOAD");
+    for (const auto &command : device.commands())
+    {
+        EXPECT_NE(command[0], 'T') << "loading the configuration changed the mount's tracking";
+        const bool axisRateCommand = command[0] == 'P' && (command[3] == 0x06 || command[3] == 0x07);
+        EXPECT_FALSE(axisRateCommand) << "loading the configuration sent an axis rate";
+    }
+    EXPECT_EQ(driver.trackMode(), INDI::Telescope::TRACK_SIDEREAL);
+    EXPECT_DOUBLE_EQ(driver.trackRate(AXIS_RA), 360);
+    EXPECT_DOUBLE_EQ(driver.trackRate(AXIS_DE), -180);
+
+    // Selecting Custom starts it with the loaded rates.
+    device.clear();
+    driver.setSwitch("TELESCOPE_TRACK_MODE", "TRACK_CUSTOM");
+    EXPECT_EQ(device.commands(), std::vector<std::string>({trackMode(0), axisRate(0x10, 360), axisRate(0x11, -180)}));
+
+    std::remove(getenv("INDICONFIG"));
+}
+
+int main(int argc, char **argv)
+{
+    // Never read or write the user's real ~/.indi driver configuration.
+    const std::string configFile = "/tmp/test_celestron_gps_" + std::to_string(getpid()) + "_config.xml";
+    setenv("INDICONFIG", configFile.c_str(), 1);
+    INDI::Logger::getInstance().configure("", INDI::Logger::file_off,
+                                          INDI::Logger::DBG_ERROR, INDI::Logger::DBG_ERROR);
+    ::testing::InitGoogleTest(&argc, argv);
+    int rc = RUN_ALL_TESTS();
+    std::remove(configFile.c_str());
+    std::remove((configFile + ".default").c_str());
+    return rc;
+}
