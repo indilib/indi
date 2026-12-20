@@ -143,3 +143,11 @@ SET(planewave_rotator_SRC
 add_executable(indi_planewave_rotator ${planewave_rotator_SRC})
 target_link_libraries(indi_planewave_rotator indidriver ${HTTPLIB_LIBRARY})
 install(TARGETS indi_planewave_rotator RUNTIME DESTINATION bin)
+
+# ############### CheapoCAA ################
+SET(cheapocaa_SRC
+    cheapocaa.cpp)
+
+add_executable(indi_cheapocaa ${cheapocaa_SRC})
+target_link_libraries(indi_cheapocaa indidriver ${HTTPLIB_LIBRARY})
+install(TARGETS indi_cheapocaa RUNTIME DESTINATION bin)
