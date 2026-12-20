@@ -92,6 +92,13 @@ class FakeOnStep
             return m_HomeRequests;
         }
 
+        // The rate commands (:R0# to :R9#) received, in order.
+        std::vector<std::string> rateCommands()
+        {
+            std::lock_guard<std::mutex> lock(m_Mutex);
+            return m_RateCommands;
+        }
+
         // Leave the next n :GU# requests unanswered, as a real controller sometimes does right after :MS#.
         void dropStatusReplies(int n)
         {
@@ -162,6 +169,11 @@ class FakeOnStep
                 }
                 else if (command == ":Q#")
                     answer = "";
+                else if (std::regex_match(command, std::regex(":R[0-9]#")))
+                {
+                    // Set the move rate: OnStep sends no reply
+                    m_RateCommands.push_back(command);
+                }
                 else if (command == ":hC#")
                 {
                     // Move to home: OnStep sends no reply
@@ -194,6 +206,7 @@ class FakeOnStep
         std::string m_DEC {"+51*29:19"};
         int m_Gotos {0};
         int m_HomeRequests {0};
+        std::vector<std::string> m_RateCommands;
         int m_DropStatusReplies {0};
 };
 
@@ -256,6 +269,21 @@ class OnStepUnderTest : public LX200_OnStep
             char abort_name[] = "ABORT";
             char *names[1] = {abort_name};
             return ISNewSwitch(getDeviceName(), "TELESCOPE_ABORT_MOTION", states, names, 1);
+        }
+
+        // Choose a slew rate (element "0" to "9") the way a client does it.
+        bool requestSlewRate(const std::string &rate)
+        {
+            ISState states[1] = {ISS_ON};
+            std::vector<char> rateName(rate.begin(), rate.end());
+            rateName.push_back('\0');
+            char *names[1] = {rateName.data()};
+            return ISNewSwitch(getDeviceName(), "TELESCOPE_SLEW_RATE", states, names, 1);
+        }
+
+        int slewRateIndex()
+        {
+            return SlewRateSP.findOnSwitchIndex();
         }
 
         void setHomeTimeoutSeconds(int seconds)
@@ -752,6 +780,82 @@ TEST(LX200OnStepTest, homeWithoutAtHomeStatusTimesOut)
         EXPECT_EQ(state, "Busy") << "The home move ended before the timeout";
     ASSERT_FALSE(states.empty()) << "The home move was never ended";
     EXPECT_EQ(states.back(), "Alert");
+}
+
+// The slew rate switch saved in the driver's configuration file (INDICONFIG), "" if none is saved.
+std::string savedSlewRate()
+{
+    const char *configFile = getenv("INDICONFIG");
+    FILE *fp = configFile ? fopen(configFile, "r") : nullptr;
+    if (!fp)
+        return "";
+    std::string text;
+    char chunk[4096];
+    size_t n;
+    while ((n = fread(chunk, 1, sizeof(chunk), fp)) > 0)
+        text.append(chunk, n);
+    fclose(fp);
+
+    std::smatch vector;
+    if (!std::regex_search(text, vector, std::regex("name=['\"]TELESCOPE_SLEW_RATE['\"][^>]*>([\\s\\S]*?)</newSwitchVector>")))
+        return "";
+    const std::string body = vector[1];
+    std::smatch on;
+    if (!std::regex_search(body, on, std::regex("<oneSwitch name=['\"](\\w+)['\"]>\\s*On\\s*</oneSwitch>")))
+        return "";
+    return on[1];
+}
+
+void removeSavedConfiguration()
+{
+    if (const char *configFile = getenv("INDICONFIG"))
+    {
+        std::remove(configFile);
+        std::remove((std::string(configFile) + ".default").c_str());
+    }
+}
+
+// A slew rate chosen by the user must be saved right away, so the next session restores it. Before this it was only
+// saved with an explicit "Save configuration", and every new session started again at the saved (or default) 8x.
+TEST(LX200OnStepTest, chosenSlewRateIsSaved)
+{
+    removeSavedConfiguration();
+    FakeOnStep mount;
+    ASSERT_GE(mount.driverFD(), 0);
+    OnStepUnderTest driver(mount.driverFD());
+    ASSERT_EQ(savedSlewRate(), "");
+
+    {
+        PublishedStates quiet;
+        ASSERT_TRUE(driver.requestSlewRate("9"));
+    }
+    // Let the fake controller read the command
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+    EXPECT_EQ(mount.rateCommands(), (std::vector<std::string> {":R9#"}));
+    EXPECT_EQ(savedSlewRate(), "9") << "The chosen slew rate (Max) was not saved";
+    removeSavedConfiguration();
+}
+
+// A rate that only changes in the OnStep status (e.g. set on the hand controller) is shown, but not saved: the
+// saved rate is the one the user chose in a client.
+TEST(LX200OnStepTest, slewRateFromStatusIsNotSaved)
+{
+    removeSavedConfiguration();
+    FakeOnStep mount;
+    ASSERT_GE(mount.driverFD(), 0);
+    // Rate digit '9' (Max), second to last: read from an MLAstro One with OnStepX 10.27p
+    mount.setStatus("nNpeHaEo190", "10:05:00", "+90*00:00");
+    OnStepUnderTest driver(mount.driverFD());
+
+    {
+        PublishedStates quiet;
+        ASSERT_TRUE(driver.poll());
+    }
+
+    EXPECT_EQ(driver.slewRateIndex(), 9);
+    EXPECT_EQ(savedSlewRate(), "") << "A rate reported by the controller was saved";
+    EXPECT_TRUE(mount.rateCommands().empty());
 }
 
 int main(int argc, char **argv)

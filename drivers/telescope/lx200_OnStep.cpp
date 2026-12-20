@@ -52,7 +52,7 @@ LX200_OnStep::LX200_OnStep() : LX200Generic(), WI(this), RotatorInterface(this)
     currentCatalog    = LX200_STAR_C;
     currentSubCatalog = 0;
 
-    setVersion(1, 34);   // don't forget to update libindi/drivers.xml
+    setVersion(1, 35);   // don't forget to update libindi/drivers.xml
 
     setLX200Capability(LX200_HAS_TRACKING_FREQ | LX200_HAS_SITES | LX200_HAS_ALIGNMENT_TYPE | LX200_HAS_PULSE_GUIDING |
                        LX200_HAS_PRECISE_TRACKING_FREQ);
@@ -890,6 +890,8 @@ bool LX200_OnStep::ISNewNumber(const char *dev, const char *name, double values[
             SlewRateSP[int(values[0])].setState(ISS_ON);
             SlewRateSP.setState(IPS_OK);
             SlewRateSP.apply();
+            // Keep the chosen rate for the next session (not saved while the configuration is loading)
+            saveConfig(SlewRateSP);
             return true;
         }
 
@@ -1327,6 +1329,8 @@ bool LX200_OnStep::ISNewSwitch(const char *dev, const char *name, ISState *state
             SlewRateSP[index].setState(ISS_ON);
             SlewRateSP.setState(IPS_OK);
             SlewRateSP.apply();
+            // Keep the chosen rate for the next session (not saved while the configuration is loading)
+            saveConfig(SlewRateSP);
             return true;
         }
 
