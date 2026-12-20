@@ -63,6 +63,10 @@
             <driver name="LX200 OnStep">indi_lx200_OnStep</driver>
             <version>1.33</version>
         </device>
+        <device label="MLAstro One" manufacturer="MLAstro">
+            <driver name="LX200 OnStep">indi_lx200_OnStep</driver>
+            <version>1.33</version>
+        </device>
         <device label="LX200 OpenAstroTech" manufacturer="OpenAstroTech">
             <driver name="LX200 OpenAstroTech">indi_lx200_OpenAstroTech</driver>
             <version>0.11</version>
