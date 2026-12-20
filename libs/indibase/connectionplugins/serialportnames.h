@@ -70,9 +70,12 @@ bool isKernelNode(const std::string &port);
 bool isSocketName(const std::string &port, const std::string &root = "");
 
 /**
- * Order in which an auto search tries @a ports: ports with the same adapter type first (@a knownType, else the
- * type of the adapter now at @a configuredPort). If neither is known and @a configuredPort is a by-path link (a
- * device without a unique serial number), the other by-path ports first. Each group keeps its order.
+ * The ports an auto search tries, in order, each other port twice (the second pass catches ports that were busy).
+ * The likely ports come first, both passes of them before any other port is opened: the ports with the same adapter
+ * type (@a knownType, else the type of the adapter now at @a configuredPort), or, if neither is known and
+ * @a configuredPort is a by-path link, the other by-path ports. @a configuredPort itself is tried once more after
+ * the first pass of the likely ports. Each group keeps its order. Without likely ports the order is the one of
+ * earlier versions: all ports, @a configuredPort, all ports.
  */
 std::vector<std::string> searchOrder(const std::vector<std::string> &ports, const std::string &configuredPort,
                                      const std::string &knownType, const std::string &root = "");

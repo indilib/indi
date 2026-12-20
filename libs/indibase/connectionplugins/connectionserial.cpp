@@ -276,16 +276,10 @@ bool Serial::Connect()
         std::minstd_rand g(rd());
         std::shuffle(systemPorts.begin(), systemPorts.end(), g);
 
-        // Look for the same kind of adapter first (see SerialPorts::searchOrder).
+        // Each port twice (in case it was busy in the first pass), the configured port once more, the same kind
+        // of adapter first (see SerialPorts::searchOrder).
+        const size_t portCount = systemPorts.size() + 1;
         systemPorts = SerialPorts::searchOrder(systemPorts, PortTP[0].getText(), state(this).adapterType);
-
-        std::vector<std::string> doubleSearch = systemPorts;
-
-        // Try the current port as LAST port again
-        systemPorts.push_back(PortTP[0].getText());
-
-        // Double search just in case some items were BUSY in the first pass
-        systemPorts.insert(systemPorts.end(), doubleSearch.begin(), doubleSearch.end());
 
         SerialState &search = state(this);
         search.searching = true;
@@ -348,7 +342,7 @@ bool Serial::Connect()
 
         LOGF_WARN("Auto Search: %s was not found on %d port(s) (%d attempt(s) found a port in use by another driver). "
                   "Check that the device is powered and plugged in.", getDeviceName(),
-                  static_cast<int>(doubleSearch.size() + 1), search.busyPorts);
+                  static_cast<int>(portCount), search.busyPorts);
     }
 
     return false;

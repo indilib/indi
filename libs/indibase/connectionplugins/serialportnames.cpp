@@ -32,6 +32,21 @@ namespace Connection
 {
 namespace SerialPorts
 {
+namespace
+{
+// Likely ports (first pass, configured port, second pass), then the other ports (both passes).
+std::vector<std::string> attempts(const std::vector<std::string> &likely, const std::vector<std::string> &others,
+                                  const std::string &configuredPort)
+{
+    std::vector<std::string> result = likely;
+    result.push_back(configuredPort);
+    result.insert(result.end(), likely.begin(), likely.end());
+    result.insert(result.end(), others.begin(), others.end());
+    result.insert(result.end(), others.begin(), others.end());
+    return result;
+}
+}
+
 #ifdef __linux__
 namespace
 {
@@ -224,18 +239,16 @@ std::vector<std::string> searchOrder(const std::vector<std::string> &ports, cons
 {
     const std::string type = knownType.empty() ? adapterType(configuredPort, root) : knownType;
     const bool byPath = isSocketName(configuredPort, root);
-    std::vector<std::string> ordered = ports;
-    if (!type.empty())
-        std::stable_partition(ordered.begin(), ordered.end(), [&](const std::string & port)
+    if (type.empty() && !byPath)
+        return attempts(ports, {}, configuredPort);
+
+    std::vector<std::string> likely, others;
+    for (const auto &port : ports)
     {
-        return adapterType(port, root) == type;
-    });
-    else if (byPath)
-        std::stable_partition(ordered.begin(), ordered.end(), [&](const std::string & port)
-    {
-        return isSocketName(port, root);
-    });
-    return ordered;
+        const bool isLikely = type.empty() ? isSocketName(port, root) : adapterType(port, root) == type;
+        (isLikely ? likely : others).push_back(port);
+    }
+    return attempts(likely, others, configuredPort);
 }
 
 #else
@@ -280,10 +293,10 @@ bool isSocketName(const std::string &, const std::string &)
     return false;
 }
 
-std::vector<std::string> searchOrder(const std::vector<std::string> &ports, const std::string &, const std::string &,
-                                     const std::string &)
+std::vector<std::string> searchOrder(const std::vector<std::string> &ports, const std::string &configuredPort,
+                                     const std::string &, const std::string &)
 {
-    return ports;
+    return attempts(ports, {}, configuredPort);
 }
 
 #endif

@@ -262,31 +262,33 @@ TEST(SerialPortNamesTest, labelShowsProductAndSocket)
     EXPECT_EQ(SerialPorts::label(fake.byId(MOUNT_BY_ID), fake.root()), "");
 }
 
-TEST(SerialPortNamesTest, searchOrderPrefersLikelyPorts)
+TEST(SerialPortNamesTest, searchOrderTriesLikelyPortsFirst)
 {
     FakeSystem fake;
     addStellarMate(fake);
-    const std::vector<std::string> ports =
-    {
-        fake.byId(MOUNT_BY_ID), fake.byPath("3-3"), fake.byId(PPBA_BY_ID), fake.byPath("3-1.2.1")
-    };
-    const std::vector<std::string> byPathFirst =
-    {
-        fake.byPath("3-3"), fake.byPath("3-1.2.1"), fake.byId(MOUNT_BY_ID), fake.byId(PPBA_BY_ID)
-    };
-    // Gone by-path port (the device was moved to another USB socket), type unknown: the other by-path ports first.
+    const std::string mount = fake.byId(MOUNT_BY_ID), ppba = fake.byId(PPBA_BY_ID);
+    const std::string twinA = fake.byPath("3-3"), twinB = fake.byPath("3-1.2.1");
+    const std::vector<std::string> ports = {mount, twinA, ppba, twinB};
+
+    // Gone by-path port (the device was moved to another USB socket), type unknown: both passes over the other
+    // by-path ports before the other devices are probed.
     const std::string emptySocket = fake.byPath("3-4");
-    EXPECT_EQ(SerialPorts::searchOrder(ports, emptySocket, "", fake.root()), byPathFirst);
+    const std::vector<std::string> twinsFirst = {twinA, twinB, emptySocket, twinA, twinB, mount, ppba, mount, ppba};
+    EXPECT_EQ(SerialPorts::searchOrder(ports, emptySocket, "", fake.root()), twinsFirst);
+
     // Type known from this session: same type first, even if the saved port is a by-id link.
-    EXPECT_EQ(SerialPorts::searchOrder(ports, fake.byId(MOUNT_BY_ID), "1a86:7523", fake.root()), byPathFirst);
+    const std::vector<std::string> ch340First = {twinA, twinB, mount, twinA, twinB, mount, ppba, mount, ppba};
+    EXPECT_EQ(SerialPorts::searchOrder(ports, mount, "1a86:7523", fake.root()), ch340First);
+
     // Type of the adapter now at the configured port.
-    const std::vector<std::string> cp2102First =
-    {
-        fake.byId(MOUNT_BY_ID), fake.byPath("3-3"), fake.byId(PPBA_BY_ID), fake.byPath("3-1.2.1")
-    };
-    EXPECT_EQ(SerialPorts::searchOrder(ports, fake.dev("ttyUSB0"), "", fake.root()), cp2102First);
-    // Nothing known (e.g. a custom name that is gone): unchanged.
-    EXPECT_EQ(SerialPorts::searchOrder(ports, fake.dev("ttyUSB_gone"), "", fake.root()), ports);
+    const std::string node = fake.dev("ttyUSB0");
+    const std::vector<std::string> cp2102First = {mount, node, mount, twinA, ppba, twinB, twinA, ppba, twinB};
+    EXPECT_EQ(SerialPorts::searchOrder(ports, node, "", fake.root()), cp2102First);
+
+    // Nothing known (e.g. a custom name that is gone): all ports, the configured port, all ports again.
+    const std::string gone = fake.dev("ttyUSB_gone");
+    const std::vector<std::string> unchanged = {mount, twinA, ppba, twinB, gone, mount, twinA, ppba, twinB};
+    EXPECT_EQ(SerialPorts::searchOrder(ports, gone, "", fake.root()), unchanged);
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////
