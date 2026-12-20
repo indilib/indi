@@ -55,27 +55,6 @@ class CheapoCAA : public INDI::Rotator
         bool saveConfigItems(FILE *fp) override;
 
     private:
-        typedef enum
-        {
-            CONNECTION_NONE = 1 << 0,
-            CONNECTION_SERIAL = 1 << 1,
-            CONNECTION_TCP = 1 << 2
-        } CDCConnection;
-
-        bool sendCommand(const char *cmd, char *response);
-        bool sendGetCommand(const char *cmd, char *resp);
-        bool sendSetCommand(const char *cmd, const char *value);
-        bool Ack();
-        bool readSettings();
-        bool setRotatorSpeed(unsigned int rate);
-        bool setRotatorAcceleration(unsigned int rate);
-        bool setWrapProtection(float wrapPoint, float activeZone);
-        bool setDriverCurrents(unsigned int runCurrent, unsigned int holdCurrent);
-        bool setHomeType(unsigned int type);
-        bool setHomeDirection(unsigned int direction);
-        bool setHomeOnPowerUp(unsigned int enable);
-        bool rotatorReady( bool update = false);
-        
         int fwMajorVersion = 0;
         int fwMinorVersion = 0;
         int fwPatchVersion = 0;
@@ -89,21 +68,31 @@ class CheapoCAA : public INDI::Rotator
         bool reconnectToCheapoCAA = false;
         int apiTcpErrorCount = 0;
 
-        // CheapoDC Timeouts
-        static const uint8_t CCAA_READ_TIMEOUT = 5; // 5 seconds
- 
+        bool sendCommand(const char *cmd, char *response);
+        bool sendGetCommand(const char *cmd, char *resp);
+        bool sendSetCommand(const char *cmd, const char *value);
+        bool Ack();
+        bool readSettings();
+        bool setRotatorSpeed(unsigned int rate);
+        bool setRotatorAcceleration(unsigned int rate);
+        bool setWrapProtection(float wrapPoint, float activeZone);
+        bool setDriverCurrents(unsigned int runCurrent, unsigned int holdCurrent);
+        bool setHomeType(unsigned int type);
+        bool setHomeDirection(unsigned int direction);
+        bool setHomeOnPowerUp(unsigned int enable);
+        bool rotatorReady(bool update = false);
+    
         // Properties
         INDI::PropertyText FWversionTP{1};
-        INDI::PropertySwitch RotatorSpeedSP { 3 };
-        INDI::PropertySwitch RotatorAccelerationSP { 3 };
+        INDI::PropertySwitch RotatorSpeedSP{3};
+        INDI::PropertySwitch RotatorAccelerationSP{3};
         INDI::PropertyNumber MotorTemperatureNP{1};
-        INDI::PropertySwitch RefreshSP { 1 };
-        INDI::PropertyNumber DriverCurrentNP {2};
-        INDI::PropertySwitch HomingDirectionSP { 2 };
-        INDI::PropertySwitch HomingTypeSP { 3 };
-        INDI::PropertyNumber AbsolutePositionNP {1};
-        INDI::PropertyNumber HomingOffsetNP {1};
-        INDI::PropertySwitch HomeOnPowerUpSP {2};
-        INDI::PropertyNumber WrapPreventionNP { 2 };
-
+        INDI::PropertySwitch RefreshSP{1};
+        INDI::PropertyNumber DriverCurrentNP{2};
+        INDI::PropertySwitch HomingDirectionSP{2};
+        INDI::PropertySwitch HomingTypeSP{3};
+        INDI::PropertyNumber AbsolutePositionNP{1};
+        INDI::PropertyNumber HomingOffsetNP{1};
+        INDI::PropertySwitch HomeOnPowerUpSP{2};
+        INDI::PropertyNumber WrapPreventionNP{2};
 };
