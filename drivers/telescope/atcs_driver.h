@@ -125,6 +125,10 @@ class ATCS : public INDI::Telescope
         bool applySetupGroup(int group, const double previous[]);
         const char *setupWriteBlocked(bool needsArm);
         void publishSetup();
+        /* ATCS_PM_CURRENT: the same pointing terms, written by a remote INDI client. */
+        bool writePointingCurrent(double values[], char *names[], int n);
+        void readPointingTerms();
+        void copyPointingCurrent(bool markOk);
         bool readFileSetting(const std::string &getter, std::string &value);
         bool saveSettingsFile(const std::string &typed, bool pointingOnly);
         bool loadSettingsFile(const std::string &typed, bool pointingOnly);
@@ -359,6 +363,7 @@ class ATCS : public INDI::Telescope
         INDI::PropertyNumber HardLimitSetupNP {7};
         INDI::PropertyNumber RefractionSetNP {4};
         INDI::PropertyNumber PointingTermsNP {31};
+        INDI::PropertyNumber PointingCurrentNP {31};
         INDI::PropertySwitch SetupArmSP {2};
         INDI::PropertyText PointingFileTP {1};
         INDI::PropertySwitch PointingFileSP {2};

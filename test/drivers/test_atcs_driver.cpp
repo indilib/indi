@@ -25,6 +25,7 @@
 #include <pty.h>
 #endif
 #include <string>
+#include <utility>
 #include <sys/select.h>
 #include <termios.h>
 #include <thread>
@@ -265,6 +266,24 @@ class FakeATCS
                     data = m_StepsX, isData = true;
                 else if (mnemonic == "MGsy")
                     data = m_StepsY, isData = true;
+                else
+                {
+                    /* Pointing getters are plain numbers. A setter's text is what its getter returns. */
+                    for (int i = 0; i < atcl::kSetupFieldCount; ++i)
+                    {
+                        const atcl::SetupField &field = atcl::kSetupFields[i];
+                        if (std::strcmp(field.property, "ATCS_POINTING_TERMS") != 0)
+                            continue;
+                        if (mnemonic == field.setMnem)
+                            m_PointingValue[i] = param;
+                        if (mnemonic == field.getMnem)
+                        {
+                            data = m_PointingValue[i].empty() ? "0" : m_PointingValue[i];
+                            isData = true;
+                            break;
+                        }
+                    }
+                }
             }
 
             if (isData)
@@ -298,6 +317,8 @@ class FakeATCS
         /* Comma thousands, the shape MGsx uses in a Maestro settings file. */
         std::string m_StepsX {"48,384,000"};
         std::string m_StepsY {"48,384,000"};
+        /* Empty until a pointing setter stores the text its getter should return. */
+        std::string m_PointingValue[atcl::kSetupFieldCount];
         std::vector<AtclCommand> m_Commands;
 };
 
@@ -464,6 +485,45 @@ void armSetup(ATCSUnderTest &driver)
     char on[] = "ARM";
     char *names[2] = {off, on};
     ISNewSwitch(driver.getDeviceName(), "ATCS_SETUP_ARM", states, names, 2);
+}
+
+void setPointingCurrent(ATCSUnderTest &driver, const std::vector<std::pair<const char *, double>> &terms)
+{
+    double values[32];
+    char storage[32][8];
+    char *names[32];
+    const int n = static_cast<int>(terms.size());
+    for (int i = 0; i < n; ++i)
+    {
+        values[i] = terms[i].second;
+        std::snprintf(storage[i], sizeof(storage[i]), "%s", terms[i].first);
+        names[i] = storage[i];
+    }
+    ISNewNumber(driver.getDeviceName(), "ATCS_PM_CURRENT", values, names, n);
+}
+
+std::string pointingFile()
+{
+    return "/tmp/test_atcs_driver_" + std::to_string(getpid()) + "_pointing.txt";
+}
+
+void setPointingPath(ATCSUnderTest &driver, const std::string &path)
+{
+    std::vector<char> text(path.begin(), path.end());
+    text.push_back('\0');
+    char element[] = "PATH";
+    char *texts[1] = {text.data()};
+    char *names[1] = {element};
+    ISNewText(driver.getDeviceName(), "ATCS_POINTING_FILE", texts, names, 1);
+}
+
+void loadPointingFile(ATCSUnderTest &driver)
+{
+    ISState states[2] = {ISS_OFF, ISS_ON};
+    char save[] = "SAVE";
+    char load[] = "LOAD";
+    char *names[2] = {save, load};
+    ISNewSwitch(driver.getDeviceName(), "ATCS_POINTING_FILE_ACTION", states, names, 2);
 }
 
 } // namespace
@@ -1125,6 +1185,185 @@ TEST(ATCSDriverTest, propertyLabelsFitTheClient)
     EXPECT_EQ(setupOrder[3], "ATCS_MOTOR_VALUES");
     EXPECT_STREQ(driver.getSwitch("ATCS_HOME_CONFIRM")[1].getLabel(), "I am at the telescope");
     EXPECT_STREQ(driver.getSwitch("ATCS_ALIGNMENT_ACTIONS")[3].getLabel(), "Align from starting position");
+}
+
+// ATCS_PM_CURRENT is the same 31 pointing terms, writable by a remote client.
+TEST(ATCSDriverTest, pointingCurrentIsWritableOnThePointingTab)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+
+    const auto current = driver.getNumber("ATCS_PM_CURRENT");
+    ASSERT_TRUE(current.isValid());
+    EXPECT_EQ(current.getPermission(), IP_RW);
+    EXPECT_STREQ(current.getGroupName(), "Pointing");
+    EXPECT_STREQ(current.getLabel(), "Current Coefficients");
+    ASSERT_EQ(current.count(), 31u);
+
+    const char *elements[] = {"IX", "IY", "OY", "YX", "SH", "SA", "FS", "FF", "SX", "SY"};
+    for (const char *element : elements)
+    {
+        bool found = false;
+        for (size_t i = 0; i < current.count(); ++i)
+        {
+            if (current[i].getName() != nullptr && std::strcmp(current[i].getName(), element) == 0)
+            {
+                found = true;
+                break;
+            }
+        }
+        EXPECT_TRUE(found) << element;
+    }
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_PM_CURRENT", "IX"), 0.0);
+    for (size_t i = 0; i < current.count(); ++i)
+    {
+        if (std::strcmp(current[i].getName(), "IX") == 0)
+        {
+            EXPECT_DOUBLE_EQ(current[i].getMin(), -10000.0);
+            EXPECT_DOUBLE_EQ(current[i].getMax(), 10000.0);
+        }
+        if (std::strcmp(current[i].getName(), "X1F") == 0)
+        {
+            EXPECT_DOUBLE_EQ(current[i].getMin(), 1.0);
+            EXPECT_DOUBLE_EQ(current[i].getMax(), 20.0);
+        }
+    }
+
+    EXPECT_STREQ(driver.getText("ATCS_POINTING_FILE").getLabel(), "Pointing File");
+    EXPECT_STREQ(driver.getText("ATCS_POINTING_FILE").getGroupName(), "Pointing");
+    EXPECT_EQ(driver.getText("ATCS_POINTING_FILE").getPermission(), IP_RW);
+    EXPECT_STREQ(driver.getSwitch("ATCS_POINTING_FILE_ACTION").getLabel(), "Pointing Params");
+    EXPECT_STREQ(driver.getSwitch("ATCS_POINTING_FILE_ACTION").getGroupName(), "Pointing");
+    EXPECT_TRUE(matching(mount.commands(), {"PSix", "PSiy", "PSff"}).empty())
+            << "Connect wrote pointing coefficients:" << describe(mount.commands());
+}
+
+TEST(ATCSDriverTest, pointingCurrentWriteSendsSettersAndReadsThemBack)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    mount.clear();
+
+    setPointingCurrent(driver, {{"IX", 12.5}, {"IY", -3.25}, {"FF", 1.5}});
+    const std::vector<AtclCommand> wrote = matching(mount.commands(), {"PSix", "PSiy", "PSff", "PSsx"});
+    ASSERT_EQ(wrote.size(), 3u) << describe(mount.commands());
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSix"), 1);
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSiy"), 1);
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSff"), 1);
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSsx"), 0);
+    for (const auto &command : wrote)
+    {
+        if (command.mnemonic == "PSix")
+        {
+            EXPECT_EQ(command.param, "12.5");
+        }
+        else if (command.mnemonic == "PSiy")
+        {
+            EXPECT_EQ(command.param, "-3.25");
+        }
+        else if (command.mnemonic == "PSff")
+        {
+            EXPECT_EQ(command.param, "1.5");
+        }
+    }
+    EXPECT_TRUE(readBackAfterSet(mount.commands(), "PSix", "PGix"));
+    EXPECT_TRUE(readBackAfterSet(mount.commands(), "PSiy", "PGiy"));
+    EXPECT_TRUE(readBackAfterSet(mount.commands(), "PSff", "PGff"));
+
+    EXPECT_EQ(driver.getNumber("ATCS_PM_CURRENT").getState(), IPS_OK);
+    EXPECT_EQ(driver.getNumber("ATCS_POINTING_TERMS").getState(), IPS_OK);
+    for (const char *property :
+            {"ATCS_PM_CURRENT", "ATCS_POINTING_TERMS"
+            })
+    {
+        EXPECT_DOUBLE_EQ(publishedNumber(driver, property, "IX"), 12.5) << property;
+        EXPECT_DOUBLE_EQ(publishedNumber(driver, property, "IY"), -3.25) << property;
+        EXPECT_DOUBLE_EQ(publishedNumber(driver, property, "FF"), 1.5) << property;
+        EXPECT_DOUBLE_EQ(publishedNumber(driver, property, "SX"), 0.0) << property;
+    }
+}
+
+TEST(ATCSDriverTest, pointingCurrentRejectsBeforeAnythingIsSent)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    setPointingCurrent(driver, {{"IX", 12.5}});
+    ASSERT_EQ(countMnemonic(mount.commands(), "PSix"), 1);
+    mount.clear();
+
+    setPointingCurrent(driver, {{"IX", 10001}});
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSix"), 0) << describe(mount.commands());
+    EXPECT_EQ(driver.getNumber("ATCS_PM_CURRENT").getState(), IPS_ALERT);
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_PM_CURRENT", "IX"), 12.5);
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_POINTING_TERMS", "IX"), 12.5);
+
+    mount.clear();
+    setPointingCurrent(driver, {{"IX", -10001}});
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSix"), 0);
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_PM_CURRENT", "IX"), 12.5);
+
+    mount.clear();
+    setPointingCurrent(driver, {{"X1F", 21}});
+    EXPECT_EQ(countMnemonic(mount.commands(), "PX1f"), 0);
+    EXPECT_EQ(driver.getNumber("ATCS_PM_CURRENT").getState(), IPS_ALERT);
+
+    mount.clear();
+    setPointingCurrent(driver, {{"IX", 8}, {"IY", 10001}});
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSix"), 0);
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSiy"), 0);
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_PM_CURRENT", "IX"), 12.5);
+
+    mount.clear();
+    setPointingCurrent(driver, {{"NOPE", 1}});
+    EXPECT_TRUE(matching(mount.commands(), {"PSix", "PSiy", "PSff", "PSsx"}).empty());
+    EXPECT_EQ(driver.getNumber("ATCS_PM_CURRENT").getState(), IPS_ALERT);
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_PM_CURRENT", "IX"), 12.5);
+
+    driver.TrackState = INDI::Telescope::SCOPE_SLEWING;
+    mount.clear();
+    setPointingCurrent(driver, {{"IX", 20}});
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSix"), 0) << describe(mount.commands());
+    EXPECT_EQ(driver.getNumber("ATCS_PM_CURRENT").getState(), IPS_ALERT);
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_PM_CURRENT", "IX"), 12.5);
+
+    driver.TrackState = INDI::Telescope::SCOPE_IDLE;
+    ASSERT_TRUE(driver.Disconnect());
+    mount.clear();
+    setPointingCurrent(driver, {{"IX", 20}});
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSix"), 0) << describe(mount.commands());
+}
+
+TEST(ATCSDriverTest, pointingFileLoadRefreshesCurrentCoefficients)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_PM_CURRENT", "FF"), 0.0);
+
+    const std::string path = pointingFile();
+    {
+        std::ofstream out(path);
+        out << "% Maestro saved settings file.\n";
+        out << "PSff+1.5 -- SetDynaCorrFF\n";
+    }
+    setPointingPath(driver, path);
+    mount.clear();
+    loadPointingFile(driver);
+
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSff"), 1) << describe(mount.commands());
+    EXPECT_EQ(driver.getSwitch("ATCS_POINTING_FILE_ACTION").getState(), IPS_OK);
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_PM_CURRENT", "FF"), 1.5);
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_POINTING_TERMS", "FF"), 1.5);
+    EXPECT_STREQ(driver.getText("ATCS_POINTING_FILE").getLabel(), "Pointing File");
+    EXPECT_STREQ(driver.getSwitch("ATCS_POINTING_FILE_ACTION").getLabel(), "Pointing Params");
+    std::remove(path.c_str());
 }
 
 int main(int argc, char **argv)
