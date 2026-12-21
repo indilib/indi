@@ -474,6 +474,10 @@
             <driver name="PlaneWave Rotator">indi_planewave_rotator</driver>
             <version>1.0</version>
         </device>
+        <device label="CheapoCAA" manufacturer="DIY">
+            <driver name="CheapoCAA">indi_cheapocaa</driver>
+            <version>1.0</version>
+        </device>
     </devGroup>
     <devGroup group="Focusers">
         <device label="IKun Focuser" manufacturer="IKun">
