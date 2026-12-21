@@ -22,6 +22,7 @@
 #include "MsgChunckIterator.hpp"
 #include "MsgQueue.hpp"
 
+#include <stdlib.h>
 #include <thread>
 
 SerializedMsg::SerializedMsg(Msg * parent) : asyncProgress(), owner(parent), awaiters(), chuncks(), ownBuffers()

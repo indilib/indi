@@ -24,6 +24,8 @@
 #include "Msg.hpp"
 #include "CommandLineArgs.hpp"
 
+#include <cerrno>
+#include <stdlib.h>
 #include <sys/socket.h>
 #include <fcntl.h>
 #include <unistd.h>
