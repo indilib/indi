@@ -35,13 +35,18 @@ PACInterface::PACInterface(DefaultDevice *defaultDevice)
 
 void PACInterface::initProperties(const char *group)
 {
+    // Main controls go to the driver's group; moving the axes goes to Motion Control and the axis settings to Options,
+    // as the telescope class does.
+    const char *motionGroup = MOTION_TAB;
+    const char *settingsGroup = OPTIONS_TAB;
+
     // Manual adjustment: write non-zero value to move that axis immediately.
     // AZ step: positive = East, negative = West.
     // ALT step: positive = North (increase altitude), negative = South (decrease altitude).
     ManualAdjustmentNP[MANUAL_AZ].fill("MANUAL_AZ_STEP", "Azimuth Step (deg)", "%.4f", -10, 10, 0.1, 0);
     ManualAdjustmentNP[MANUAL_ALT].fill("MANUAL_ALT_STEP", "Altitude Step (deg)", "%.4f", -10, 10, 0.1, 0);
     ManualAdjustmentNP.fill(m_DefaultDevice->getDeviceName(), "PAC_MANUAL_ADJUSTMENT", "Manual Adjustment",
-                            group, IP_WO, 0, IPS_IDLE);
+                            motionGroup, IP_WO, 0, IPS_IDLE);
 
     // Abort motion
     AbortSP[0].fill("ABORT", "Abort", ISS_OFF);
@@ -56,18 +61,18 @@ void PACInterface::initProperties(const char *group)
 
     // Motor speed (only shown when PAC_HAS_SPEED is set)
     SpeedNP[0].fill("PAC_SPEED_VALUE", "Speed", "%.0f", 1, 10, 1, 1);
-    SpeedNP.fill(m_DefaultDevice->getDeviceName(), "PAC_SPEED", "Speed", group, IP_RW, 60, IPS_OK);
+    SpeedNP.fill(m_DefaultDevice->getDeviceName(), "PAC_SPEED", "Speed", motionGroup, IP_RW, 60, IPS_OK);
 
     // Azimuth reverse (only shown when PAC_CAN_REVERSE is set)
     AZReverseSP[DefaultDevice::INDI_ENABLED].fill("INDI_ENABLED", "Enabled", ISS_OFF);
     AZReverseSP[DefaultDevice::INDI_DISABLED].fill("INDI_DISABLED", "Disabled", ISS_ON);
-    AZReverseSP.fill(m_DefaultDevice->getDeviceName(), "PAC_AZ_REVERSE", "Azimuth Reverse", group, IP_RW,
+    AZReverseSP.fill(m_DefaultDevice->getDeviceName(), "PAC_AZ_REVERSE", "Azimuth Reverse", settingsGroup, IP_RW,
                      ISR_1OFMANY, 60, IPS_IDLE);
 
     // Altitude reverse (only shown when PAC_CAN_REVERSE is set)
     ALTReverseSP[DefaultDevice::INDI_ENABLED].fill("INDI_ENABLED", "Enabled", ISS_OFF);
     ALTReverseSP[DefaultDevice::INDI_DISABLED].fill("INDI_DISABLED", "Disabled", ISS_ON);
-    ALTReverseSP.fill(m_DefaultDevice->getDeviceName(), "PAC_ALT_REVERSE", "Altitude Reverse", group, IP_RW,
+    ALTReverseSP.fill(m_DefaultDevice->getDeviceName(), "PAC_ALT_REVERSE", "Altitude Reverse", settingsGroup, IP_RW,
                       ISR_1OFMANY, 60, IPS_IDLE);
 
     // Home management (only shown when PAC_CAN_HOME is set)
@@ -86,14 +91,25 @@ void PACInterface::initProperties(const char *group)
     // Backlash enable/disable (only shown when PAC_HAS_BACKLASH is set)
     BacklashSP[DefaultDevice::INDI_ENABLED].fill("INDI_ENABLED", "Enabled", ISS_OFF);
     BacklashSP[DefaultDevice::INDI_DISABLED].fill("INDI_DISABLED", "Disabled", ISS_ON);
-    BacklashSP.fill(m_DefaultDevice->getDeviceName(), "PAC_BACKLASH_ENABLED", "Backlash", group, IP_RW,
+    BacklashSP.fill(m_DefaultDevice->getDeviceName(), "PAC_BACKLASH_ENABLED", "Backlash", settingsGroup, IP_RW,
                     ISR_1OFMANY, 60, IPS_IDLE);
 
     // Backlash steps (only shown when PAC_HAS_BACKLASH is set)
     BacklashNP[BACKLASH_AZ].fill("BACKLASH_AZ", "Azimuth (steps)", "%.0f", 0, 10000, 1, 0);
     BacklashNP[BACKLASH_ALT].fill("BACKLASH_ALT", "Altitude (steps)", "%.0f", 0, 10000, 1, 0);
     BacklashNP.fill(m_DefaultDevice->getDeviceName(), "PAC_BACKLASH_STEPS", "Backlash Steps",
-                    group, IP_RW, 60, IPS_IDLE);
+                    settingsGroup, IP_RW, 60, IPS_IDLE);
+
+    // Jog
+    JogAZSP[JOG_AZ_LEFT].fill("JOG_LEFT", "Left", ISS_OFF);
+    JogAZSP[JOG_AZ_RIGHT].fill("JOG_RIGHT", "Right", ISS_OFF);
+    JogAZSP.fill(m_DefaultDevice->getDeviceName(), "PAC_JOG_AZ", "Jog Azimuth", motionGroup, IP_RW, ISR_ATMOST1, 60,
+                 IPS_IDLE);
+
+    JogALTSP[JOG_ALT_UP].fill("JOG_UP", "Up", ISS_OFF);
+    JogALTSP[JOG_ALT_DOWN].fill("JOG_DOWN", "Down", ISS_OFF);
+    JogALTSP.fill(m_DefaultDevice->getDeviceName(), "PAC_JOG_ALT", "Jog Altitude", motionGroup, IP_RW, ISR_ATMOST1, 60,
+                  IPS_IDLE);
 }
 
 bool PACInterface::updateProperties()
@@ -115,6 +131,11 @@ bool PACInterface::updateProperties()
             m_DefaultDevice->defineProperty(HomeSP);
         if (CanSync())
             m_DefaultDevice->defineProperty(SyncNP);
+        if (CanJog())
+        {
+            m_DefaultDevice->defineProperty(JogAZSP);
+            m_DefaultDevice->defineProperty(JogALTSP);
+        }
         if (HasBacklash())
         {
             m_DefaultDevice->defineProperty(BacklashSP);
@@ -138,6 +159,11 @@ bool PACInterface::updateProperties()
             m_DefaultDevice->deleteProperty(HomeSP);
         if (CanSync())
             m_DefaultDevice->deleteProperty(SyncNP);
+        if (CanJog())
+        {
+            m_DefaultDevice->deleteProperty(JogAZSP);
+            m_DefaultDevice->deleteProperty(JogALTSP);
+        }
         if (HasBacklash())
         {
             m_DefaultDevice->deleteProperty(BacklashSP);
@@ -169,6 +195,21 @@ bool PACInterface::processSwitch(const char *dev, const char *name,
                 PositionNP.setState(IPS_IDLE);
                 PositionNP.apply();
             }
+            if (CanJog())
+            {
+                // The abort ends a jog too
+                auto endJog = [](INDI::PropertySwitch & jogSP)
+                {
+                    if (jogSP.findOnSwitchIndex() >= 0 || jogSP.getState() == IPS_BUSY)
+                    {
+                        jogSP.reset();
+                        jogSP.setState(IPS_IDLE);
+                        jogSP.apply();
+                    }
+                };
+                endJog(JogAZSP);
+                endJog(JogALTSP);
+            }
         }
         else
         {
@@ -180,9 +221,10 @@ bool PACInterface::processSwitch(const char *dev, const char *name,
 
     if (AZReverseSP.isNameMatch(name))
     {
-        m_DefaultDevice->updateProperty(AZReverseSP, states, names, n, [this, names]()
+        m_DefaultDevice->updateProperty(AZReverseSP, states, names, n, [this, states, names, n]()
         {
-            bool enabled = AZReverseSP[DefaultDevice::INDI_ENABLED].isNameMatch(names[0]) == ISS_ON;
+            const char *onSwitch = IUFindOnSwitchName(states, names, n);
+            bool enabled = onSwitch != nullptr && AZReverseSP[DefaultDevice::INDI_ENABLED].isNameMatch(onSwitch);
             return ReverseAZ(enabled);
         }, true);
         return true;
@@ -190,16 +232,44 @@ bool PACInterface::processSwitch(const char *dev, const char *name,
 
     if (ALTReverseSP.isNameMatch(name))
     {
-        m_DefaultDevice->updateProperty(ALTReverseSP, states, names, n, [this, names]()
+        m_DefaultDevice->updateProperty(ALTReverseSP, states, names, n, [this, states, names, n]()
         {
-            bool enabled = ALTReverseSP[DefaultDevice::INDI_ENABLED].isNameMatch(names[0]) == ISS_ON;
+            const char *onSwitch = IUFindOnSwitchName(states, names, n);
+            bool enabled = onSwitch != nullptr && ALTReverseSP[DefaultDevice::INDI_ENABLED].isNameMatch(onSwitch);
             return ReverseALT(enabled);
         }, true);
         return true;
     }
 
+    if (CanJog() && (JogAZSP.isNameMatch(name) || JogALTSP.isNameMatch(name)))
+    {
+        const bool azimuth = JogAZSP.isNameMatch(name);
+        auto &jogSP = azimuth ? JogAZSP : JogALTSP;
+        jogSP.update(states, names, n);
+
+        // All switches off: stop. Otherwise the direction of the switch that is on.
+        const int index = jogSP.findOnSwitchIndex();
+        int direction = 0;
+        if (index >= 0)
+            direction = azimuth ? (index == JOG_AZ_RIGHT ? 1 : -1) : (index == JOG_ALT_UP ? 1 : -1);
+
+        if (azimuth ? JogAZ(direction) : JogALT(direction))
+            jogSP.setState(direction == 0 ? IPS_IDLE : IPS_BUSY);
+        else
+        {
+            jogSP.reset();
+            jogSP.setState(IPS_ALERT);
+        }
+        jogSP.apply();
+        return true;
+    }
+
     if (CanHome() && HomeSP.isNameMatch(name))
     {
+        // Configurations written before Home stopped being saved may still contain it: never act on it.
+        if (m_DefaultDevice->isConfigLoading())
+            return true;
+
         HomeSP.update(states, names, n);
         int cmd = HomeSP.findOnSwitchIndex();
         HomeSP.reset();
@@ -248,9 +318,10 @@ bool PACInterface::processSwitch(const char *dev, const char *name,
 
     if (HasBacklash() && BacklashSP.isNameMatch(name))
     {
-        m_DefaultDevice->updateProperty(BacklashSP, states, names, n, [this, names]()
+        m_DefaultDevice->updateProperty(BacklashSP, states, names, n, [this, states, names, n]()
         {
-            bool enabled = BacklashSP[DefaultDevice::INDI_ENABLED].isNameMatch(names[0]) == ISS_ON;
+            const char *onSwitch = IUFindOnSwitchName(states, names, n);
+            bool enabled = onSwitch != nullptr && BacklashSP[DefaultDevice::INDI_ENABLED].isNameMatch(onSwitch);
             return SetBacklashEnabled(enabled);
         }, true);
         return true;
@@ -309,13 +380,22 @@ bool PACInterface::processNumber(const char *dev, const char *name,
 
     if (CanSync() && SyncNP.isNameMatch(name))
     {
+        // Configurations written before Sync stopped being saved may still contain it: a sync loaded from
+        // there would reset the position reference at every connect.
+        if (m_DefaultDevice->isConfigLoading())
+        {
+            DEBUGDEVICE(m_DefaultDevice->getDeviceName(), INDI::Logger::DBG_DEBUG,
+                        "Ignoring the sync position saved in the configuration.");
+            return true;
+        }
+
         m_DefaultDevice->updateProperty(SyncNP, values, names, n, [this, values, names, n]()
         {
             SyncNP.update(values, names, n);
             bool azOk  = SyncAZ(SyncNP[SYNC_AZ].getValue());
             bool altOk = SyncALT(SyncNP[SYNC_ALT].getValue());
             return (azOk && altOk);
-        }, true);
+        });
         return true;
     }
 
@@ -343,10 +423,8 @@ bool PACInterface::saveConfigItems(FILE *fp)
         AZReverseSP.save(fp);
         ALTReverseSP.save(fp);
     }
-    if (CanHome())
-        HomeSP.save(fp);
-    if (CanSync())
-        SyncNP.save(fp);
+    // Sync and Home are actions: loading them from the configuration would change the position reference at
+    // every connect.
     if (HasBacklash())
     {
         BacklashSP.save(fp);
@@ -447,6 +525,22 @@ bool PACInterface::SyncALT(double degrees)
     INDI_UNUSED(degrees);
     DEBUGDEVICE(m_DefaultDevice->getDeviceName(), INDI::Logger::DBG_ERROR,
                 "PAC device does not support syncing altitude position.");
+    return false;
+}
+
+bool PACInterface::JogAZ(int direction)
+{
+    INDI_UNUSED(direction);
+    DEBUGDEVICE(m_DefaultDevice->getDeviceName(), INDI::Logger::DBG_ERROR,
+                "PAC device does not support jogging the azimuth axis.");
+    return false;
+}
+
+bool PACInterface::JogALT(int direction)
+{
+    INDI_UNUSED(direction);
+    DEBUGDEVICE(m_DefaultDevice->getDeviceName(), INDI::Logger::DBG_ERROR,
+                "PAC device does not support jogging the altitude axis.");
     return false;
 }
 

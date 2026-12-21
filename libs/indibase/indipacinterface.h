@@ -34,9 +34,16 @@
  * The interface exposes manual step controls via the PAC_MANUAL_ADJUSTMENT number property.
  * A client (e.g. Ekos) can nudge the mount by a signed number of degrees on either axis:
  *
- * \b Sign convention for manual adjustments:
- *   - Azimuth  (MANUAL_AZ_STEP):  positive value → East,  negative value → West
- *   - Altitude (MANUAL_ALT_STEP): positive value → North, negative value → South
+ * \b Sign convention for manual adjustments: the step is a move of the polar axis, as seen facing the pole.
+ *   - Azimuth  (MANUAL_AZ_STEP):  positive value → right (East in the northern hemisphere), negative → left
+ *   - Altitude (MANUAL_ALT_STEP): positive value → up (increase altitude), negative → down
+ *
+ * To correct a polar alignment error, a client sends the negative of the measured error: an axis that is
+ * east of (right of) the pole moves West, an axis that is too high moves down. Ekos does this since KStars 3.8.6,
+ * matching the vendor software of the Avalon UPAS and the MLAstro RPA.
+ *
+ * A driver may complete a move at once and return IPS_OK instead of IPS_BUSY, e.g. when the move is below
+ * its minimum. Clients must accept IPS_OK without a preceding IPS_BUSY.
  *
  * The ManualAdjustmentNP property state reflects the overall motion status:
  *   - IPS_BUSY  – either axis is still moving
@@ -47,6 +54,11 @@
  *   - PAC_HAS_POSITION : PositionNP reports the current AZ/ALT offset in degrees (read-only)
  *   - PAC_HAS_SPEED    : SpeedNP controls the motor speed
  *   - PAC_CAN_REVERSE  : AZReverseSP / ALTReverseSP reverse individual axis direction
+ *   - PAC_CAN_JOG      : JogAZSP / JogALTSP move an axis continuously while a switch is on, like the
+ *                        directional motion controls of a mount (TELESCOPE_MOTION_NS / _WE)
+ *
+ * Action properties (Sync, Home, Jog) are not saved in the configuration: loading it must not change the
+ * device's position reference or move it.
  *
  * \e IMPORTANT: initProperties() must be called before any other function.
  * \e IMPORTANT: updateProperties() must be called in your driver's updateProperties().
@@ -87,6 +99,7 @@ class PACInterface
             PAC_CAN_HOME     = 1 << 3,  /*!< Device supports Set/Return/Reset home. */
             PAC_HAS_BACKLASH = 1 << 4,  /*!< Device supports backlash compensation. */
             PAC_CAN_SYNC     = 1 << 5,  /*!< Device can sync AZ/ALT position reference. */
+            PAC_CAN_JOG      = 1 << 6,  /*!< Device can move an axis continuously while a jog switch is on. */
         } PACCapability;
 
         /** @return Current capability bitmask. */
@@ -138,6 +151,12 @@ class PACInterface
         bool CanSync()
         {
             return m_Capability & PAC_CAN_SYNC;
+        }
+
+        /** @return True if the device can jog (move an axis continuously). */
+        bool CanJog()
+        {
+            return m_Capability & PAC_CAN_JOG;
         }
 
     protected:
@@ -288,6 +307,31 @@ class PACInterface
         virtual bool SyncALT(double degrees);
 
         // ──────────────────────────────────────────────────────────────────
+        // PAC_CAN_JOG
+        // ──────────────────────────────────────────────────────────────────
+
+        /**
+         * @brief JogAZ Start or stop moving the azimuth axis continuously.
+         *
+         * Only called when PAC_CAN_JOG is set, when the client turns a PAC_JOG_AZ switch on or off. Turning the
+         * other switch on while jogging reverses the direction. The driver keeps the axis moving until it is
+         * called with 0, AbortMotion() is called, or it stops by itself (limit, error or a maximum jog time); it
+         * then resets JogAZSP. Default returns false.
+         *
+         * @param direction Positive: right (same sign as MANUAL_AZ_STEP), negative: left, 0: stop.
+         * @return True if successful, false otherwise.
+         */
+        virtual bool JogAZ(int direction);
+
+        /**
+         * @brief JogALT Start or stop moving the altitude axis continuously. Same as JogAZ() for PAC_JOG_ALT.
+         *
+         * @param direction Positive: up (same sign as MANUAL_ALT_STEP), negative: down, 0: stop.
+         * @return True if successful, false otherwise.
+         */
+        virtual bool JogALT(int direction);
+
+        // ──────────────────────────────────────────────────────────────────
         // PAC_HAS_BACKLASH
         // ──────────────────────────────────────────────────────────────────
 
@@ -324,7 +368,9 @@ class PACInterface
         /**
          * @brief initProperties Initialize PAC properties.
          *        Call this from your driver's initProperties().
-         * @param group Group or tab name for the properties.
+         * @param group Group or tab name for the main controls: position, abort, home and sync. Moving the axes
+         *        (manual adjustment, jog, speed) goes to MOTION_TAB and the axis settings (reverse, backlash) to
+         *        OPTIONS_TAB.
          */
         void initProperties(const char *group);
 
@@ -399,8 +445,17 @@ class PACInterface
         enum { HOME_SET, HOME_GO, HOME_RESET };
 
         /**
+         * Jog switches. Only defined when PAC_CAN_JOG is set. At most one switch of each is on: the axis moves
+         * continuously in that direction until the switch is turned off. Not saved in the configuration.
+         */
+        INDI::PropertySwitch JogAZSP {2};
+        enum { JOG_AZ_LEFT, JOG_AZ_RIGHT };
+        INDI::PropertySwitch JogALTSP {2};
+        enum { JOG_ALT_UP, JOG_ALT_DOWN };
+
+        /**
          * Sync position numbers. Only defined when PAC_CAN_SYNC is set.
-         * Writing a value syncs that axis position reference without moving.
+         * Writing a value syncs that axis position reference without moving. Not saved in the configuration.
          * Element [SYNC_AZ] : new azimuth reference in degrees.
          * Element [SYNC_ALT]: new altitude reference in degrees.
          */

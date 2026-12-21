@@ -22,6 +22,7 @@
 #include "MsgChunck.hpp"
 #include "base64.h"
 
+#include <stdlib.h>
 #include <unordered_map>
 
 SerializedMsgWithoutSharedBuffer::SerializedMsgWithoutSharedBuffer(Msg * parent): SerializedMsg(parent)

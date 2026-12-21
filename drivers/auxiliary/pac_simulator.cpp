@@ -15,7 +15,7 @@ static std::unique_ptr<PACSimulator> simulator(new PACSimulator());
 PACSimulator::PACSimulator()
     : PACInterface(this)
 {
-    setVersion(1, 0);
+    setVersion(1, 1);
     SetCapability(PAC_HAS_SPEED | PAC_CAN_REVERSE);
 }
 

@@ -28,7 +28,9 @@
 #include "defaultdevice.h"
 #include "indidustcapinterface.h"
 #include "indiweatherinterface.h"
+#include "pegasus_wifi.h"
 
+#include <chrono>
 #include <vector>
 #include <string>
 
@@ -59,7 +61,10 @@ class PegasusFlatMasterNeo : public INDI::DefaultDevice, public INDI::LightBoxIn
         virtual IPState UnParkCap() override;
         virtual IPState AbortCap() override;
 
-        virtual IPState updateWeather() override { return IPS_OK; }
+        virtual IPState updateWeather() override
+        {
+            return IPS_OK;
+        }
         virtual void TimerHit() override;
 
     private:
@@ -69,11 +74,7 @@ class PegasusFlatMasterNeo : public INDI::DefaultDevice, public INDI::LightBoxIn
         bool getWeatherOffsets();
         bool getUptime();
         bool getThreshold();
-        bool getWifiChannel();
         bool getAutoClose();
-        bool getHotspotStatus();
-        bool getHotspot();
-        bool getCurrentWifi();
         bool setTemperatureOffset(double value);
         bool setHumidityOffset(double value);
         bool setDewHeater(uint8_t value);
@@ -83,16 +84,22 @@ class PegasusFlatMasterNeo : public INDI::DefaultDevice, public INDI::LightBoxIn
         bool setThreshold(uint8_t value);
         bool setCapAngle(uint16_t angle);
         bool setAutoClose(bool enable);
-        bool setHotspotStatus(bool enable);
-        bool setHotspot(const char *ssid, const char *password);
-        bool connectToWifi(const char *ssid, const char *password);
-        bool scanWifiNetworks();
-        bool setWifiChannel(uint8_t channel);
         bool wifiFactoryReset();
         std::vector<std::string> split(const std::string &input, const std::string &sep);
 
         int PortFD{ -1 };
-        bool sendCommand(const char *cmd, char *response, int timeout_sec = 3);
+        bool sendCommandBuffer(const char *cmd, char *response, int response_len, int timeout_sec);
+        // Reads at most N bytes into the response buffer.
+        template <int N>
+        bool sendCommand(const char *cmd, char (&response)[N], int timeout_sec = 3)
+        {
+            return sendCommandBuffer(cmd, response, N, timeout_sec);
+        }
+        // Sends a command that the device answers with an exact echo, e.g. FE:1 -> FE:1.
+        bool sendEchoCommand(const char *cmd);
+        static uint8_t aggressivenessLevel(double value);
+        // Settings the device stores itself; a configuration loaded from an older driver version must not send them back.
+        bool ignoredWhileLoadingConfig(const char *dev, const char *name) const;
         void updateFirmwareVersion();
 
         // Firmware version
@@ -124,30 +131,24 @@ class PegasusFlatMasterNeo : public INDI::DefaultDevice, public INDI::LightBoxIn
         // Reboot (FQ command)
         INDI::PropertySwitch RebootSP {1};
 
-        // WiFi channel (AC command)
-        INDI::PropertyNumber WifiChannelNP {1};
-
-        // Hotspot control (A? / AE commands)
-        INDI::PropertySwitch HotspotStatusSP {2};
-
-        // Hotspot credentials (AL / AN / AP commands)
-        INDI::PropertyText HotspotCredentialsTP {2};
-
-        // Current WiFi connection (WI command)
-        INDI::PropertyText CurrentWifiTP {1};
-
-        // WiFi scan (WS command)
-        INDI::PropertySwitch WifiScanSP {1};
-        INDI::PropertyText WifiScanTP {1};
-
-        // WiFi connect (WN / WP commands)
-        INDI::PropertyText WifiConnectTP {2};
-        INDI::PropertySwitch WifiConnectSP {1};
-
         // WiFi factory reset (WZ command)
         INDI::PropertySwitch WifiFactoryResetSP {1};
 
         Connection::Serial *serialConnection{ nullptr };
+        Connection::TCP *tcpConnection{ nullptr };
+
+        // Hotspot, WiFi client and the login on the TCP command socket, shared with other Pegasus devices.
+        PegasusAstro::WiFi wifi {this};
+        bool m_IsTCP{ false };
+
+        // Polls in a row without a status reply; after MAX_FAILED_POLLS the driver disconnects.
+        int m_FailedPolls{ 0 };
+        static constexpr int MAX_FAILED_POLLS{ 3 };
+
+        // Cap position requested by ParkCap()/UnParkCap(), to tell a finished move from one not started yet.
+        int m_CapTarget{ 0 };
+        std::chrono::steady_clock::time_point m_CapMoveStarted;
+        static constexpr std::chrono::seconds CAP_START_TIMEOUT{ 5 };
 
         std::vector<std::string> lastWeatherData;
         std::vector<std::string> lastStatusData;
@@ -179,7 +180,9 @@ class PegasusFlatMasterNeo : public INDI::DefaultDevice, public INDI::LightBoxIn
 
         enum CapMotionStatus
         {
+            CAP_STATUS_UNKNOWN  = 0,
             CAP_STATUS_PARKED   = 1,
+            CAP_STATUS_MOVING   = 2,
             CAP_STATUS_UNPARKED = 3,
         };
 

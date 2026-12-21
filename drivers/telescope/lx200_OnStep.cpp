@@ -29,6 +29,7 @@
 #include "lx200_OnStep.h"
 
 
+#include <cmath>
 #include <mutex>
 
 #define LIBRARY_TAB  "Library"
@@ -51,7 +52,7 @@ LX200_OnStep::LX200_OnStep() : LX200Generic(), WI(this), RotatorInterface(this)
     currentCatalog    = LX200_STAR_C;
     currentSubCatalog = 0;
 
-    setVersion(1, 30);   // don't forget to update libindi/drivers.xml
+    setVersion(1, 35);   // don't forget to update libindi/drivers.xml
 
     setLX200Capability(LX200_HAS_TRACKING_FREQ | LX200_HAS_SITES | LX200_HAS_ALIGNMENT_TYPE | LX200_HAS_PULSE_GUIDING |
                        LX200_HAS_PRECISE_TRACKING_FREQ);
@@ -889,6 +890,8 @@ bool LX200_OnStep::ISNewNumber(const char *dev, const char *name, double values[
             SlewRateSP[int(values[0])].setState(ISS_ON);
             SlewRateSP.setState(IPS_OK);
             SlewRateSP.apply();
+            // Keep the chosen rate for the next session (not saved while the configuration is loading)
+            saveConfig(SlewRateSP);
             return true;
         }
 
@@ -1326,6 +1329,8 @@ bool LX200_OnStep::ISNewSwitch(const char *dev, const char *name, ISState *state
             SlewRateSP[index].setState(ISS_ON);
             SlewRateSP.setState(IPS_OK);
             SlewRateSP.apply();
+            // Keep the chosen rate for the next session (not saved while the configuration is loading)
+            saveConfig(SlewRateSP);
             return true;
         }
 
@@ -1990,16 +1995,15 @@ void LX200_OnStep::getBasicData()
             OnStepMountVersion = OSV_UNKNOWN;
         }
 
-        // Query mount type via :GXEM# - more reliable than ACK (0x06) which has a known bug in OnStepX
-        // Older firmware may reply with a letter: E = GEM, K = Fork, k = Fork Alt, A = AltAz.
-        // OnStepX can reply with a numeric setting (e.g. "0" = use the compiled-in default), which is not
-        // mapped here. In that case fall back to the LX200 alignment status :GW#, whose first character is
-        // A = AltAz, P = Polar (Fork), G = German (GEM). If both fail, the mount type is taken from the
-        // :GU# status string during the first ReadScopeStatus().
+        // Query the current mount type with the LX200 alignment status :GW#, whose first character is
+        // A = AltAz, P = Polar (Fork), G = German (GEM). Do not use :GXEM#: it returns the mount mode
+        // OnStepX will use after the next reboot (as set by :SXEM#), not the one it is running now.
+        // If :GW# gives no usable answer, the mount type is taken from the :GU# status string during
+        // the first ReadScopeStatus(), which also keeps it in sync afterwards.
         bool mountTypeDetected = false;
         char mountTypeResponse[RB_MAX_LEN] = {0};
-        int gxem_error = getCommandSingleCharErrorOrLongResponse(PortFD, mountTypeResponse, ":GXEM#");
-        if (gxem_error > 0)
+        int gw_error = getCommandSingleCharErrorOrLongResponse(PortFD, mountTypeResponse, ":GW#");
+        if (gw_error > 0)
         {
             mountTypeDetected = true;
             switch (mountTypeResponse[0])
@@ -2009,66 +2013,25 @@ void LX200_OnStep::getBasicData()
                     setMountType(MOUNT_ALTAZ);
                     LOG_INFO("Mount type detected: AltAz");
                     break;
-                case 'K':
+                case 'P':
                     OSMountType = MOUNTTYPE_FORK;
                     setMountType(MOUNT_EQ_FORK);
                     LOG_INFO("Mount type detected: Fork (Equatorial)");
                     break;
-                case 'k':
-                    OSMountType = MOUNTTYPE_FORK_ALT;
-                    setMountType(MOUNT_ALTAZ);
-                    LOG_INFO("Mount type detected: Fork Alt (AltAz)");
-                    break;
-                case 'E':
+                case 'G':
                     OSMountType = MOUNTTYPE_GEM;
                     setMountType(MOUNT_EQ_GEM);
                     LOG_INFO("Mount type detected: GEM");
                     break;
                 default:
                     mountTypeDetected = false;
-                    LOGF_DEBUG(":GXEM# returned '%s', falling back to :GW#", mountTypeResponse);
                     break;
             }
         }
-        else
-        {
-            LOGF_DEBUG("Could not query mount type via :GXEM# (error %d), falling back to :GW#", gxem_error);
-        }
 
         if (!mountTypeDetected)
-        {
-            memset(mountTypeResponse, 0, sizeof(mountTypeResponse));
-            int gw_error = getCommandSingleCharErrorOrLongResponse(PortFD, mountTypeResponse, ":GW#");
-            if (gw_error > 0)
-            {
-                mountTypeDetected = true;
-                switch (mountTypeResponse[0])
-                {
-                    case 'A':
-                        OSMountType = MOUNTTYPE_ALTAZ;
-                        setMountType(MOUNT_ALTAZ);
-                        LOG_INFO("Mount type detected via :GW#: AltAz");
-                        break;
-                    case 'P':
-                        OSMountType = MOUNTTYPE_FORK;
-                        setMountType(MOUNT_EQ_FORK);
-                        LOG_INFO("Mount type detected via :GW#: Fork (Equatorial)");
-                        break;
-                    case 'G':
-                        OSMountType = MOUNTTYPE_GEM;
-                        setMountType(MOUNT_EQ_GEM);
-                        LOG_INFO("Mount type detected via :GW#: GEM");
-                        break;
-                    default:
-                        mountTypeDetected = false;
-                        break;
-                }
-            }
-
-            if (!mountTypeDetected)
-                LOGF_WARN("Could not determine mount type via :GXEM# or :GW# (reply '%s'), "
-                          "it will be determined from :GU# status", mountTypeResponse);
-        }
+            LOGF_WARN("Could not determine mount type via :GW# (error %d, reply '%s'), "
+                      "it will be determined from :GU# status", gw_error, mountTypeResponse);
 
         if (InitPark())
         {
@@ -2369,6 +2332,30 @@ bool LX200_OnStep::ReadScopeStatus()
                     else
                     {
                         TrackState = SCOPE_PARKING;
+                    }
+                }
+                // A home move we started runs until OnStep reports the mount at home ('H') and not slewing. Seen on
+                // OnStepX 10.27p: "nNphgaEo150" while moving home (with 'N', so not reported as a goto), one
+                // "nNpeaEW150" just before arriving, then "nNpeHaEo150" at home. Without this TELESCOPE_HOME stays
+                // busy forever. An aborted home move is ended in Abort().
+                if (HomeSP.getState() == IPS_BUSY)
+                {
+                    const auto homeSeconds = std::chrono::duration_cast<std::chrono::seconds>(
+                                                 std::chrono::steady_clock::now() - m_HomeStartTime).count();
+                    if (strstr(OSStat, "H") && strstr(OSStat, "N"))
+                    {
+                        LOG_INFO("Mount is at its home position.");
+                        HomeSP.reset();
+                        HomeSP.setState(IPS_OK);
+                        HomeSP.apply();
+                    }
+                    else if (homeSeconds >= m_HomeTimeoutSeconds)
+                    {
+                        LOGF_ERROR("OnStep did not report the mount at home within %d seconds, homing failed.",
+                                   m_HomeTimeoutSeconds);
+                        HomeSP.reset();
+                        HomeSP.setState(IPS_ALERT);
+                        HomeSP.apply();
                     }
                 }
                 PrintTrackState();
@@ -2762,8 +2749,9 @@ bool LX200_OnStep::ReadScopeStatus()
             // ============= Error Code: read with the telescope status above
 
             // Refresh current Slew Rate
+            // OnStepX reports the custom rate of :RA#/:RE# as 10 (':'), which is not one of the slew rates
             int idx = OSStat[strlen(OSStat) - 2] - '0';
-            if (SlewRateSP.findOnSwitchIndex() != idx)
+            if (idx >= 0 && idx < static_cast<int>(SlewRateSP.count()) && SlewRateSP.findOnSwitchIndex() != idx)
             {
                 SlewRateSP.reset();
                 SlewRateSP[idx].setState(ISS_ON);
@@ -3542,6 +3530,15 @@ bool LX200_OnStep::SetTrackEnabled(bool enabled) //track On/Off events handled b
             LOGF_ERROR("===CMD==> Track On %s", response);
             return false;
         }
+
+        // The base class does not send a track mode selected while tracking was off. Apply Custom now; for the other
+        // modes only clear the rate offsets Custom may have left, so a rate set outside INDI (King, :ST#) is kept.
+        if (OnStepMountVersion == OSV_OnStepX)
+        {
+            if (TrackModeSP.findOnSwitchIndex() == TRACK_CUSTOM)
+                return SetTrackMode(TRACK_CUSTOM);
+            return setTrackRateOffsets(0, 0);
+        }
     }
     else
     {
@@ -3880,7 +3877,7 @@ int LX200_OnStep::setSiteLongitude(int fd, double Long)
     double s;
     char read_buffer[32];
 
-    getSexComponentsIID(Long, &d, &m, &s);
+    getSexComponentsIIDRounded(Long, &d, &m, &s, 2);
     if (OSHighPrecision)
     {
         snprintf(read_buffer, sizeof(read_buffer), ":Sg%.03d:%02d:%.02f#", d, m, s);
@@ -3905,11 +3902,13 @@ int LX200_OnStep::setSiteLatitude(int fd, double Long)
     double s;
     char read_buffer[32];
 
-    getSexComponentsIID(Long, &d, &m, &s);
+    getSexComponentsIIDRounded(Long, &d, &m, &s, 2);
+    // Take the sign from the latitude, d is 0 for latitudes between -1 and 0 degrees
+    const char sign = Long < 0 ? '-' : '+';
 
     if(OSHighPrecision)
     {
-        snprintf(read_buffer, sizeof(read_buffer), ":St%+.02d:%02d:%.02f#", d, m, s);
+        snprintf(read_buffer, sizeof(read_buffer), ":St%c%02d:%02d:%.02f#", sign, std::abs(d), m, s);
         int result1 = setStandardProcedure(fd, read_buffer);
         if (result1 == 0)
         {
@@ -3917,11 +3916,11 @@ int LX200_OnStep::setSiteLatitude(int fd, double Long)
         }
         else
         {
-            snprintf(read_buffer, sizeof(read_buffer), ":St%+03d:%02d#", d, m);
+            snprintf(read_buffer, sizeof(read_buffer), ":St%c%02d:%02d#", sign, std::abs(d), m);
             return (setStandardProcedure(fd, read_buffer));
         }
     }
-    snprintf(read_buffer, sizeof(read_buffer), ":St%+03d:%02d#", d, m);
+    snprintf(read_buffer, sizeof(read_buffer), ":St%c%02d:%02d#", sign, std::abs(d), m);
     return (setStandardProcedure(fd, read_buffer));
 }
 
@@ -5051,22 +5050,73 @@ bool LX200_OnStep::OSGetOutputState(int output)
     return false;
 }
 
+bool LX200_OnStep::SetTrackMode(uint8_t mode)
+{
+    if (isSimulation())
+        return true;
+
+    if (OnStepMountVersion != OSV_OnStepX)
+    {
+        if (mode == TRACK_CUSTOM)
+        {
+            LOG_ERROR("Custom tracking rates need OnStepX.");
+            return false;
+        }
+        return LX200Generic::SetTrackMode(mode);
+    }
+
+    // Custom tracking is sidereal tracking plus the RA and Dec rate offsets
+    if (mode == TRACK_CUSTOM)
+        return LX200Generic::SetTrackMode(TRACK_SIDEREAL) &&
+               SetTrackRate(TrackRateNP[AXIS_RA].getValue(), TrackRateNP[AXIS_DE].getValue());
+
+    return setTrackRateOffsets(0, 0) && LX200Generic::SetTrackMode(mode);
+}
+
 bool LX200_OnStep::SetTrackRate(double raRate, double deRate)
 {
-    char read_buffer[RB_MAX_LEN];
-    snprintf(read_buffer, sizeof(read_buffer), ":RA%04f#", raRate);
-    LOGF_INFO("Setting: Custom RA Rate to %04f", raRate);
-    if (!sendOnStepCommand(read_buffer))
+    if (isSimulation())
+        return true;
+
+    if (OnStepMountVersion != OSV_OnStepX)
     {
+        LOG_ERROR("Custom tracking rates need OnStepX.");
         return false;
     }
-    snprintf(read_buffer, sizeof(read_buffer), ":RE%04f#", deRate);
-    LOGF_INFO("Setting: Custom DE Rate to %04f", deRate);
-    if (!sendOnStepCommand(read_buffer))
+
+    // INDI rates are in arcsec per SI second, with TRACKRATE_SIDEREAL on RA tracking the stars. OnStepX offsets are
+    // in arcsec per sidereal second (15 is the sidereal rate); a positive RA offset makes RA increase.
+    const double toSiderealSecond = 15.0 / TRACKRATE_SIDEREAL;
+    return setTrackRateOffsets((TRACKRATE_SIDEREAL - raRate) * toSiderealSecond, deRate * toSiderealSecond);
+}
+
+bool LX200_OnStep::setTrackRateOffsets(double raOffset, double decOffset)
+{
+    // OnStepX limits the offsets to +/-1800 arcsec per sidereal second
+    if (std::fabs(raOffset) > 1800 || std::fabs(decOffset) > 1800)
     {
+        LOG_ERROR("Custom tracking rates must be within 1800 arcsec/s of sidereal tracking.");
         return false;
     }
-    LOG_INFO("Custom RA and DE Rates successfully set");
+
+    char cmd[CMD_MAX_LEN] = {0};
+    char response[RB_MAX_LEN] = {0};
+
+    snprintf(cmd, sizeof(cmd), ":SXTR,%.6f#", raOffset);
+    if (getCommandSingleCharResponse(PortFD, response, cmd) < 0 || response[0] != '1')
+    {
+        LOGF_ERROR("Failed to set the RA tracking rate offset (%s).", response);
+        return false;
+    }
+
+    snprintf(cmd, sizeof(cmd), ":SXTD,%.6f#", decOffset);
+    if (getCommandSingleCharResponse(PortFD, response, cmd) < 0 || response[0] != '1')
+    {
+        LOGF_ERROR("Failed to set the Dec tracking rate offset (%s).", response);
+        return false;
+    }
+
+    LOGF_DEBUG("Tracking rate offsets RA %.6f, Dec %.6f arcsec per sidereal second.", raOffset, decOffset);
     return true;
 }
 
@@ -5598,6 +5648,25 @@ bool LX200_OnStep::setUTCOffset(double offset)
     return result;
 }
 
+bool LX200_OnStep::Abort()
+{
+    if (!LX200Generic::Abort())
+        return false;
+
+    // :Q# also stops a home move. The base class doesn't end TELESCOPE_HOME, which would then stay busy.
+    // OnStepX 10.27p (MLAstro One, with home sensors) then reports the mount at home ('H', Dec 90) although it
+    // stopped partway, so its position is wrong. Go Home again searched the sensors and reached the real home.
+    if (HomeSP.getState() == IPS_BUSY)
+    {
+        LOG_WARN("Homing aborted. OnStep may now report the mount at home although it stopped before reaching it: "
+                 "use Go Home again (or move the mount home and use Set Home) before the next goto.");
+        HomeSP.reset();
+        HomeSP.setState(IPS_ALERT);
+        HomeSP.apply();
+    }
+    return true;
+}
+
 IPState LX200_OnStep::ExecuteHomeAction(TelescopeHomeAction action)
 {
     // Homing, Cold and Warm Init
@@ -5606,6 +5675,9 @@ IPState LX200_OnStep::ExecuteHomeAction(TelescopeHomeAction action)
         case HOME_GO:
             if(!sendOnStepCommandBlind(":hC#"))
                 return IPS_ALERT;
+            // Ended in ReadScopeStatus() when OnStep reports the mount at home.
+            m_HomeStartTime = std::chrono::steady_clock::now();
+            LOG_INFO("Moving the mount to its home position...");
             return IPS_BUSY;
 
         case HOME_SET:

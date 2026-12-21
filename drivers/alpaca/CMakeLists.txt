@@ -8,6 +8,7 @@ set(indi_alpaca_SRCS
     bridges/telescope_bridge_handlers.cpp
     bridges/camera_bridge_base.cpp
     bridges/camera_bridge_handlers.cpp
+    bridges/focuser_bridge.cpp
 )
 
 add_executable(indi_alpaca_server ${indi_alpaca_SRCS})

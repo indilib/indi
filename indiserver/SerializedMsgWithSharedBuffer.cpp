@@ -24,6 +24,8 @@
 #include "sharedblob.h"
 #include "base64.h"
 
+#include <cerrno>
+#include <stdlib.h>
 #include <unistd.h>
 
 bool SerializedMsgWithSharedBuffer::detectInlineBlobs()

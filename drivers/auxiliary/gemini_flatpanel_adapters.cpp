@@ -2,6 +2,7 @@
 #include "indicom.h"
 #include "indibase.h"
 #include <termios.h>
+#include <unistd.h>
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
@@ -741,7 +742,18 @@ bool GeminiFlatpanelRev2Adapter::setBrightnessMode(int mode)
         return false;
     }
 
-    return sendCommand(command, nullptr);
+    if (!sendCommand(command, nullptr))
+    {
+        return false;
+    }
+
+    // The firmware may answer ">Y#" after we return. Without a pause, the next
+    // sendCommand() flushes the port before that reply arrives, and the late "*Y..."
+    // gets read as the answer to the following command (e.g. ">B#"), which then fails
+    // its response check. Wait briefly and discard whatever came back.
+    usleep(150000);
+    tcflush(portFD, TCIOFLUSH);
+    return true;
 }
 
 // Helper methods for Rev2
@@ -1102,7 +1114,18 @@ bool GeminiFlatpanelLiteAdapter::setBrightnessMode(int mode)
         return false;
     }
 
-    return sendCommand(command, nullptr);
+    if (!sendCommand(command, nullptr))
+    {
+        return false;
+    }
+
+    // The firmware may answer ">Y#" after we return. Without a pause, the next
+    // sendCommand() flushes the port before that reply arrives, and the late "*Y..."
+    // gets read as the answer to the following command (e.g. ">B#"), which then fails
+    // its response check. Wait briefly and discard whatever came back.
+    usleep(150000);
+    tcflush(portFD, TCIOFLUSH);
+    return true;
 }
 
 // Helper methods for Lite

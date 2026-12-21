@@ -24,6 +24,8 @@
 #include "CommandLineArgs.hpp"
 
 #include "Fifo.hpp"
+#include <cerrno>
+#include <stdlib.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <fcntl.h>

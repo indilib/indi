@@ -183,6 +183,9 @@ int tty_write_string(int fd, const char *buffer, int *nbytes_written);
 int tty_connect(const char *device, int bit_rate, int word_size, int parity, int stop_bits, int *fd);
 
 /** \brief Closes a tty connection and flushes the bus.
+ *  Where TIOCNXCL exists, exclusive mode is cleared first. close() alone leaves
+ *  TTY_EXCLUSIVE set on a tty object that outlives this descriptor, and the next
+ *  open in this process then fails with EBUSY.
  *  \param fd the file descriptor to close.
  *  \return On success, it returns TTY_OK, otherwise, a TTY_ERROR code.
  */
@@ -259,6 +262,18 @@ int fs_sexa(char *out, double a, int w, int fracbase);
  *  \return return 0 if ok, -1 if can't find a thing.
  */
 int f_scansexa(const char *str0, double *dp);
+
+/** \brief Split a value into degrees (or hours), minutes and seconds, with the seconds rounded to a number of decimals.
+ *  Unlike getSexComponentsIID(), a rounding of the seconds to 60 is carried into the minutes and the degrees, so a
+ *  value printed with that many decimals never shows 60 seconds or 60 minutes. Like getSexComponents(), the sign is
+ *  stored in \e d, so it is lost for values between -1 and 0: take the sign from \e value.
+ *  \param value the value to split.
+ *  \param d degrees or hours, negative if value is negative.
+ *  \param m minutes, 0 to 59.
+ *  \param s seconds, rounded to \e decimals decimals, 0 to less than 60.
+ *  \param decimals number of decimals of the seconds, 0 to 6.
+ */
+void getSexComponentsIIDRounded(double value, int *d, int *m, double *s, int decimals);
 
 /** \brief Extract ISO 8601 time and store it in a tm struct.
  *  \param timestr a string containing date and time in ISO 8601 format.

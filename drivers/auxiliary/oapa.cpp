@@ -46,7 +46,7 @@ static constexpr const char *MOTOR_TAB = "Motor";
 OAPA::OAPA()
     : PACInterface(this)
 {
-    setVersion(3, 1);
+    setVersion(3, 2);
     SetCapability(PAC_CAN_REVERSE | PAC_HAS_POSITION);
 }
 
