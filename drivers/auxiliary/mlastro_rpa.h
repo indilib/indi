@@ -25,6 +25,9 @@
 #include "defaultdevice.h"
 #include "indipacinterface.h"
 #include "connectionplugins/connectionserial.h"
+#include "inditimer.h"
+
+#include <chrono>
 
 /**
  * @brief The MLAstroRPA class drives the MLAstro Robotic Polar Alignment controller
@@ -39,7 +42,9 @@
  *   - Stop:   STOP:1\n  (smooth deceleration)
  *   - Speed:  SLvl:X\n  (1–5)
  *   - Home:   SetH:1\n / RetH:1\n / RstH:1\n
- *   - Sync:   SetH:1\n  (marks current position as 0,0 reference)
+ *     SetH:1 makes the current position 0,0. It is the only position command
+ *     (there is no sync to an arbitrary position), so the driver offers it as
+ *     Set Home and has no PAC_SYNC.
  *   - Backlash: Back:X\n, AzBl:X\n, AlBl:X\n
  *   - Alt overshoot (2-leg P.A routine): Over:X\n, OvUp:X\n, OvDn:X\n,
  *                                        OvD:X\n, OvM:X\n, OvS:X\n
@@ -55,7 +60,7 @@
  *
  * Capabilities:
  *   PAC_HAS_SPEED | PAC_CAN_REVERSE | PAC_HAS_POSITION |
- *   PAC_CAN_HOME  | PAC_HAS_BACKLASH | PAC_CAN_SYNC
+ *   PAC_CAN_HOME  | PAC_HAS_BACKLASH | PAC_CAN_JOG
  *
  * Client-side correction shaping (Correction tab), mirroring MLAstro's N.I.N.A.
  * plugin:
@@ -117,17 +122,43 @@ class MLAstroRPA : public INDI::DefaultDevice, public INDI::PACInterface
         bool    ResetHome() override;
 
         ///////////////////////////////////////////////////////////////////////////////
-        /// PACInterface – sync
-        ///////////////////////////////////////////////////////////////////////////////
-        bool SyncAZ(double degrees) override;
-        bool SyncALT(double degrees) override;
-
-        ///////////////////////////////////////////////////////////////////////////////
         /// PACInterface – backlash
         ///////////////////////////////////////////////////////////////////////////////
         bool SetBacklashEnabled(bool enabled) override;
         bool SetBacklashAZ(int32_t steps) override;
         bool SetBacklashALT(int32_t steps) override;
+
+        ///////////////////////////////////////////////////////////////////////////////
+        /// PACInterface – jog (continuous motion in the device's jog mode, JoRe:0)
+        ///////////////////////////////////////////////////////////////////////////////
+        bool JogAZ(int direction) override;
+        bool JogALT(int direction) override;
+
+        ///////////////////////////////////////////////////////////////////////////////
+        /// Jog helpers (protected so that tests can run the resend step without the event loop)
+        ///////////////////////////////////////////////////////////////////////////////
+        /**
+         * @brief jogAxis Start, reverse or stop the jog of one axis.
+         * @param active  The axis' current jog direction (+1, -1, 0), updated.
+         * @param direction Requested direction: +1 positive, -1 negative, 0 stop.
+         * @param cmdPos  Move command for the positive direction without the state flag (e.g. "MAzR").
+         * @param cmdNeg  Move command for the negative direction (e.g. "MAzL").
+         */
+        bool jogAxis(int &active, int direction, const char *cmdPos, const char *cmdNeg);
+        /** @brief Resend the held move commands (the device stops a jog that isn't repeated within 500 ms). */
+        void resendJog();
+        /** @brief Release one axis' held move and end its jog property with @a state. */
+        void endAxisJog(int &active, const char *cmdPos, const char *cmdNeg, INDI::PropertySwitch &jogSP, IPState state);
+        /** @brief Read the position for the soft limit watch of a jog (the device ignores its limits when jogging). */
+        bool readJogPosition();
+        /** @brief Stop every jog without commands to the device, e.g. after an abort or a disconnect. */
+        void clearJog();
+        /** @brief Once no axis jogs: stop the resend timer and put the device back into relative mode. */
+        void finishJogIfIdle();
+        bool isJogging() const
+        {
+            return m_JogAZ != 0 || m_JogALT != 0;
+        }
 
     private:
         ///////////////////////////////////////////////////////////////////////////////
@@ -169,6 +200,7 @@ class MLAstroRPA : public INDI::DefaultDevice, public INDI::PACInterface
 
         void hexDump(char *buf, const char *data, int size);
 
+
         ///////////////////////////////////////////////////////////////////////////////
         /// Telemetry / status tracking
         ///////////////////////////////////////////////////////////////////////////////
@@ -185,9 +217,6 @@ class MLAstroRPA : public INDI::DefaultDevice, public INDI::PACInterface
 
         /// WiFi connection indicator (read-only)
         INDI::PropertyLight WiFiLP {1};
-
-        /// Homed indicator (read-only)
-        INDI::PropertyLight HomedLP {1};
 
         // ── Options tab ───────────────────────────────────────────────────
         /// Azimuth soft limits [min, max] in degrees
@@ -292,7 +321,8 @@ class MLAstroRPA : public INDI::DefaultDevice, public INDI::PACInterface
         /// WiFi / network information (read-only)
         INDI::PropertyText WiFiInfoTP {6};
         enum { WIFI_INFO_AP_SSID, WIFI_INFO_AP_IP, WIFI_INFO_AP_MAC,
-               WIFI_INFO_STA_SSID, WIFI_INFO_STA_IP, WIFI_INFO_STA_MAC };
+               WIFI_INFO_STA_SSID, WIFI_INFO_STA_IP, WIFI_INFO_STA_MAC
+             };
 
         ///////////////////////////////////////////////////////////////////////////////
         /// Internal state
@@ -300,6 +330,18 @@ class MLAstroRPA : public INDI::DefaultDevice, public INDI::PACInterface
         bool m_IsMoving        {false};   ///< True while an axis is in motion.
         bool m_IsHoming        {false};   ///< True while returning to home.
         bool m_IsHomed         {false};   ///< True when a home position is set.
+
+        /// Jog direction per axis: +1 right/up, -1 left/down, 0 not jogging.
+        int m_JogAZ {0}, m_JogALT {0};
+        /// True while the device is in jog mode (JoRe:0); relative moves need JoRe:1.
+        bool m_InJogMode {false};
+        /// Resends the held move commands every JOG_RESEND_MS while an axis jogs.
+        INDI::Timer m_JogTimer;
+        /// When the current jog started; a jog is stopped after JOG_MAX_SECONDS.
+        std::chrono::steady_clock::time_point m_JogStart;
+        /// Last position read during a jog, and when, to watch the soft limits.
+        double m_JogLastAZ {0}, m_JogLastALT {0};
+        std::chrono::steady_clock::time_point m_JogPositionTime;
 
         /// Guards the one-time informational log of the device's backlash state.
         bool m_BacklashLogged  {false};
@@ -316,6 +358,14 @@ class MLAstroRPA : public INDI::DefaultDevice, public INDI::PACInterface
         static constexpr uint8_t  DRIVER_TIMEOUT   {5};     ///< Serial timeout in seconds.
         static constexpr uint16_t DRIVER_LEN        {2048};  ///< Max response buffer size.
         static constexpr char     DRIVER_STOP_CHAR  {'\n'};  ///< Response terminator.
+        /// The protocol asks for the move command every 200-300 ms while jogging; the device stops after 500 ms.
+        static constexpr int      JOG_RESEND_MS     {250};
+        /// Stop a jog that runs this long, e.g. when the client that started it is gone.
+        static constexpr int      JOG_MAX_SECONDS   {60};
+        /// A jog stops when its axis, at its measured speed, would cross a soft limit after this time (one resend
+        /// interval and the reply time) plus its braking distance. A real RPA (firmware 1.17.2) jogs at 4.6°/s at
+        /// speed level 4 and, with AzDec 5000 steps/s² and 3200 steps/°, coasts about 7° after a release.
+        static constexpr double   JOG_LOOKAHEAD_S   {0.5};
         static constexpr const char *MOTOR_CONFIG_TAB {"Motor Config"};
         static constexpr const char *NETWORK_TAB      {"Network"};
         static constexpr const char *INFO_TAB         {"Info"};

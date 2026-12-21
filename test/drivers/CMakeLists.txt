@@ -328,6 +328,18 @@ TARGET_LINK_LIBRARIES(test_avalon_upas
 )
 ADD_TEST(test_avalon_upas test_avalon_upas)
 
+ADD_EXECUTABLE(test_mlastro_rpa
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/auxiliary/mlastro_rpa.cpp"
+    test_mlastro_rpa.cpp
+)
+TARGET_LINK_LIBRARIES(test_mlastro_rpa
+    indidriver
+    util
+    ${GTEST_BOTH_LIBRARIES}
+    ${CMAKE_THREAD_LIBS_INIT}
+)
+ADD_TEST(test_mlastro_rpa test_mlastro_rpa)
+
 # The EFA test emulates the RTS/CTS lines on a pseudo terminal through Linux ioctl calls.
 IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ADD_EXECUTABLE(test_planewave_efa
