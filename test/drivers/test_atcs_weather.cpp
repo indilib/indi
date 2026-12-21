@@ -77,7 +77,8 @@ TEST(WeatherFormat, RefractionWireForms)
 TEST(WeatherSnoop, ParametersAndBarometerFallback)
 {
     const auto both = observe("Ok", {el("WEATHER_TEMPERATURE", 12.4), el("WEATHER_PRESSURE", 902.90),
-                                     el("WEATHER_HUMIDITY", 40.0)});
+                                     el("WEATHER_HUMIDITY", 40.0)
+                                    });
     EXPECT_TRUE(both.temperature);
     EXPECT_TRUE(both.pressure);
     EXPECT_NEAR(both.temperatureC, 12.4, 1e-9);
