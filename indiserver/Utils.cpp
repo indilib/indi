@@ -21,6 +21,8 @@
 #include "Constants.hpp"
 #include "CommandLineArgs.hpp"
 
+#include <cerrno>
+#include <stdlib.h>
 #include <cstring>
 #include <csignal>
 #include <cstdarg>

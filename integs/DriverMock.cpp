@@ -16,6 +16,7 @@
  Boston, MA 02110-1301, USA.
 *******************************************************************************/
 
+#include <stdlib.h>
 #include <system_error>
 
 #include "DriverMock.h"

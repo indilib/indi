@@ -24,6 +24,7 @@
 #include "RemoteDvrInfo.hpp"
 #include "CommandLineArgs.hpp"
 
+#include <cerrno>
 #include <fcntl.h>
 #include <unistd.h>
 
