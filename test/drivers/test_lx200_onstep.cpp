@@ -92,6 +92,20 @@ class FakeOnStep
             return m_HomeRequests;
         }
 
+        // Waits (at most 1 s) until n home requests have arrived. The driver sends :hC# without waiting for a reply
+        // and flushes the line before its next command; on a pseudo terminal that flush can drop :hC# before this
+        // fake has read it, while on a real mount the next poll comes long after the bytes went out.
+        bool waitForHomeRequests(int n)
+        {
+            for (int i = 0; i < 200; i++)
+            {
+                if (homeRequests() >= n)
+                    return true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            return false;
+        }
+
         // The rate commands (:R0# to :R9#) received, in order.
         std::vector<std::string> rateCommands()
         {
@@ -706,6 +720,7 @@ TEST(LX200OnStepTest, homeEndsWhenOnStepReportsAtHome)
 
     PublishedStates published;
     ASSERT_TRUE(driver.requestHome());
+    ASSERT_TRUE(mount.waitForHomeRequests(1));
     // The first poll after :hC# may not show the move yet
     ASSERT_TRUE(driver.poll());
     mount.setStatus(STATUS_X_HOMING, "09:10:00", "+82*00:00");
@@ -745,6 +760,7 @@ TEST(LX200OnStepTest, abortedHomeIsReported)
 
     PublishedStates published;
     ASSERT_TRUE(driver.requestHome());
+    ASSERT_TRUE(mount.waitForHomeRequests(1));
     mount.setStatus(STATUS_X_HOMING, "09:10:00", "+82*00:00");
     ASSERT_TRUE(driver.poll());
     ASSERT_TRUE(driver.requestAbort());
@@ -767,6 +783,7 @@ TEST(LX200OnStepTest, homeWithoutAtHomeStatusTimesOut)
 
     PublishedStates published;
     ASSERT_TRUE(driver.requestHome());
+    ASSERT_TRUE(mount.waitForHomeRequests(1));
     ASSERT_TRUE(driver.poll());
     std::vector<std::string> beforeTimeout = published.homeStates();
 
