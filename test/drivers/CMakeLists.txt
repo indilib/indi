@@ -440,11 +440,13 @@ ADD_EXECUTABLE(test_atcs
     test_atcs_align.cpp
     test_atcs_settings_file.cpp
     test_atcs_atcp.cpp
+    test_atcs_weather.cpp
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_format.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_session.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_settings_file.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_transport.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_atcp.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_weather.cpp"
 )
 TARGET_INCLUDE_DIRECTORIES(test_atcs PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope"
@@ -467,6 +469,7 @@ ADD_EXECUTABLE(test_atcs_driver
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_session.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_settings_file.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_transport.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_weather.cpp"
 )
 TARGET_INCLUDE_DIRECTORIES(test_atcs_driver PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope"

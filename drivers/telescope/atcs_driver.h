@@ -26,6 +26,7 @@
 #include "atcl_atcp.h"
 #include "atcl_session.h"
 #include "atcl_setup.h"
+#include "atcl_weather.h"
 
 #include <inditelescope.h>
 
@@ -170,6 +171,16 @@ class ATCS : public INDI::Telescope
         void completeHomeAlign();
         void completeHomeSeek();
         void finishAlignmentAction(bool ok);
+        void ensureActiveWeather();
+        const char *weatherDeviceName() const;
+        void watchWeather();
+        bool refractionFromWeather() const;
+        void ingestWeather(XMLEle *root);
+        void pushWeather();
+        void noteWeatherReject();
+        void publishRefractionUpdate(bool pressure, double mb, bool temperature, double celsius);
+        void adoptRefractionBaseline();
+        const char *refractionSetter(const char *element) const;
 
         /* What the controller held before establish() changed it, so disconnect can put it back. */
         struct FoundSettings
@@ -290,6 +301,14 @@ class ATCS : public INDI::Telescope
         double softLimits_[6] {}; /* east, west, down, up, up enabled, meridian warning */
         double pressure_ = 0;
         double temperature_ = 0;
+        atcl::WeatherObservation weatherObs_{};
+        bool weatherAttempted_ = false;
+        bool weatherHaveTemp_ = false;
+        bool weatherHavePres_ = false;
+        double weatherTemp_ = 0;
+        double weatherPres_ = 0;
+        const char *weatherNoted_ = nullptr;
+        std::chrono::steady_clock::time_point weatherAttemptAt_{};
         double parkAxial_[2] {};
         double homeIndex_[2] {};
         double guideRate_ = 15;
@@ -382,6 +401,7 @@ class ATCS : public INDI::Telescope
         INDI::PropertyNumber AxialNP {4};
         INDI::PropertyText PointingTP {1};
         INDI::PropertyNumber RefractionNP {2};
+        INDI::PropertySwitch RefractionSourceSP {2};
         INDI::PropertyText SiteTP {1};
         INDI::PropertyText TimeStatusTP {1};
         INDI::PropertySwitch GpsTimeSP {2};
