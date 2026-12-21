@@ -22,6 +22,7 @@
 #include <defaultdevice.h>
 #include <indilogger.h>
 
+#include <cctype>
 #include <cerrno>
 #include <cstdarg>
 #include <cstdio>
@@ -192,6 +193,33 @@ bool OnStepXComm::sendNoReply(const char *cmd)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     return beginCommand(cmd, "no-reply", false);
+}
+
+bool OnStepXComm::sendNoReplyCheckError(const char *cmd, int &error, int timeout_ms)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    error = -1;
+
+    char pair[CMD_MAX_LEN + 8];
+    snprintf(pair, sizeof(pair), "%s%s", cmd, ":GE#");
+    if (!beginCommand(pair, "no-reply", false))
+        return false;
+
+    // The reply is "CC#", two digits.
+    char reply[REPLY_BUF_SIZE];
+    if (readReply(reply, REPLY_BUF_SIZE, timeout_ms) != ReadResult::FRAMED)
+    {
+        logFail(noteFailure(), "no error code after '%s'", cmd);
+        m_resync = true;
+        return true;
+    }
+    noteReply();
+    LOGF_DEBUG("REPLY: %s", reply);
+
+    if (strlen(reply) == 2 && isdigit(static_cast<unsigned char>(reply[0]))
+            && isdigit(static_cast<unsigned char>(reply[1])))
+        error = (reply[0] - '0') * 10 + (reply[1] - '0');
+    return true;
 }
 
 bool OnStepXComm::sendUrgent(const char *cmd)

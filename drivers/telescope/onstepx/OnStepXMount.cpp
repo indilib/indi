@@ -363,7 +363,10 @@ bool OnStepXMount::Handshake()
             break;
     }
 
-    m_homingSeen = false;
+    // A home move left running by the last disconnect is not followed.
+    m_homing.stop();
+    HomeSP.reset();
+    HomeSP.setState(IPS_IDLE);
     return true;
 }
 
@@ -591,7 +594,8 @@ void OnStepXMount::updateTrackingState(const MountStatus &s)
         ParkSP.apply();
     }
 
-    if (s.homing || s.gotoActive)
+    // m_homing: a sensor home shows neither flag during its final offset move.
+    if (s.homing || s.gotoActive || m_homing.active())
         TrackState = SCOPE_SLEWING;
     else
         TrackState = s.tracking ? SCOPE_TRACKING : SCOPE_IDLE;
@@ -605,36 +609,25 @@ void OnStepXMount::updateTrackingState(const MountStatus &s)
 // ---------------------------------------------------------------------------
 void OnStepXMount::updateHomeState(const MountStatus &s)
 {
-    if (HomeSP.getState() != IPS_BUSY)
+    switch (m_homing.update(s.homing, s.atHome, s.gotoActive, OnStepXHoming::Clock::now()))
     {
-        m_homingSeen = false;
-        return;
-    }
-
-    if (s.homing)
-    {
-        m_homingSeen = true;
-        return;
-    }
-
-    // Without a home sensor :hC# is an ordinary goto to the home position,
-    // so it can finish without ever reporting 'homing'; accept "at home".
-    if (s.gotoActive)
-        return;
-
-    if (m_homingSeen || s.atHome)
-    {
-        HomeSP.reset();
-        HomeSP.setState(s.atHome ? IPS_OK : IPS_ALERT);
-        HomeSP.apply();
-        if (s.atHome)
-        {
+        case OnStepXHoming::Result::AT_HOME:
+            HomeSP.reset();
+            HomeSP.setState(IPS_OK);
+            HomeSP.apply();
             LOG_INFO("Mount is at home.");
             reapplyCustomTrackRate();   // homing clears the firmware offsets
-        }
-        else
+            break;
+
+        case OnStepXHoming::Result::FAILED:
+            HomeSP.reset();
+            HomeSP.setState(IPS_ALERT);
+            HomeSP.apply();
             LOG_ERROR("Homing ended without reaching home.");
-        m_homingSeen = false;
+            break;
+
+        default:
+            break;
     }
 }
 
@@ -760,6 +753,24 @@ bool OnStepXMount::Abort()
         return false;
     }
     // TrackState is set from firmware status on the next poll.
+
+    // End a home move here: after an abort the firmware reports a sensor home
+    // as at home, wherever it stopped, so status can't show that it failed.
+    if (m_homing.active() || m_status.homing)
+    {
+        if (m_core.caps().hasHomeSense)
+            LOG_WARN("Homing aborted. The controller may now report the mount at home although it stopped before "
+                     "reaching it, so its position may be wrong. Find Home again before the next goto.");
+        else
+            LOG_WARN("Homing aborted.");
+    }
+    if (m_homing.active())
+    {
+        m_homing.stop();
+        HomeSP.reset();
+        HomeSP.setState(IPS_ALERT);
+        HomeSP.apply();
+    }
     return true;
 }
 
@@ -1254,10 +1265,23 @@ bool OnStepXMount::saveConfigItems(FILE *fp)
 // ---------------------------------------------------------------------------
 IPState OnStepXMount::ExecuteHomeAction(TelescopeHomeAction action)
 {
+    // Older firmware stops a sensor home on a second :hC# or on :hF#, and then
+    // takes the place where it stopped as home, so send neither during one.
+    if (m_homing.active() || m_status.homing)
+    {
+        LOG_WARN("The mount is already homing. Abort it first to do something else.");
+        if (!m_homing.active())     // started from the hand controller or at boot
+            m_homing.start(m_core.caps().hasHomeSense, OnStepXHoming::Clock::now());
+        return IPS_BUSY;
+    }
+
     switch (action)
     {
         case HOME_FIND:
-            return m_limits.homeFind() ? IPS_BUSY : IPS_ALERT;
+            if (!m_limits.homeFind())
+                return IPS_ALERT;
+            m_homing.start(m_core.caps().hasHomeSense, OnStepXHoming::Clock::now());
+            return IPS_BUSY;
         case HOME_SET:
             return m_limits.homeSet() ? IPS_OK : IPS_ALERT;
         default:

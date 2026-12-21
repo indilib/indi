@@ -19,6 +19,7 @@
 
 #include "OnStepXLimits.h"
 #include "OnStepXComm.h"
+#include "OnStepXStatus.h"
 
 #include <cmath>
 #include <cstdio>
@@ -276,12 +277,20 @@ bool OnStepXLimits::readLimits()
 // ---------------------------------------------------------------------------
 bool OnStepXLimits::homeFind()
 {
-    // :hC# replies nothing (even on failure); homing runs asynchronously and
-    // its progress is reported by the 'h'/'H' status flags.
-    if (!m_comm->sendNoReply(":hC#"))
+    // :hC# replies nothing, even when it is refused, so ask for the error
+    // code.  Homing then runs asynchronously; see OnStepXHoming.h.
+    int error = -1;
+    if (!m_comm->sendNoReplyCheckError(":hC#", error))
     {
         if (m_dev)
             LOG_ERROR("Home Find (:hC#) failed");
+        return false;
+    }
+    if (error > 0)
+    {
+        if (m_dev)
+            LOGF_ERROR("Home Find refused by the controller: %s (error %d)",
+                       OnStepXStatus::commandErrorText(error), error);
         return false;
     }
     if (m_dev)

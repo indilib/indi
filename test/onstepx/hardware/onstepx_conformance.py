@@ -68,7 +68,7 @@ COVERED = {
     # position / goto / sync
     ":GRH#", ":GDH#", ":GSH#", ":Sr%s#", ":Sd%s#", ":MS#", ":MN#", ":CM#", ":Q#",
     # park / home
-    ":hP#", ":hR#", ":hQ#", ":hC#", ":hF#", ":hA0#", ":hA1#", ":hC1,%d#", ":hC2,%d#",
+    ":hP#", ":hR#", ":hQ#", ":hC#", ":hF#", ":GE#", ":hA0#", ":hA1#", ":hC1,%d#", ":hC2,%d#",
     # tracking
     ":Te#", ":Td#", ":TQ#", ":TL#", ":TS#", ":TK#", ":T+#", ":T-#", ":TR#",
     ":To#", ":Tr#", ":Tn#", ":T1#", ":T2#", ":SXTR,%.5f#", ":SXTD,%.5f#", ":GXTR#", ":GXTD#", ":GT#",
@@ -567,6 +567,7 @@ def run_mount(link, res, T):
         time.sleep(0.25)
     check(link, res, ":hR#", BOOL)
     check(link, res, ":hC#", NONE)
+    check(link, res, ":GE#", TEXT)
     time.sleep(1.0)
     check(link, res, ":Q#", NONE)
     check(link, res, ":Td#", BOOL)

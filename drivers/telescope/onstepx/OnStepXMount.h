@@ -37,6 +37,7 @@
 #include "OnStepXDriverStatus.h"
 #include "OnStepXFocuser.h"
 #include "OnStepXGuide.h"
+#include "OnStepXHoming.h"
 #include "OnStepXInfo.h"
 #include "OnStepXLimits.h"
 #include "OnStepXMeridian.h"
@@ -163,9 +164,8 @@ class OnStepXMount : public INDI::Telescope,
         // WeatherInterface parameters must be added exactly once.
         bool m_weatherParamsAdded { false };
 
-        // Set once the firmware reports homing after a Find Home request, so
-        // the HOME switch can be completed when homing ends.
-        bool m_homingSeen { false };
+        // Follows a Find Home request, to complete the HOME switch when it ends.
+        OnStepXHoming m_homing;
 
         // Apply TrackRateNP as OnStepX RA/Dec rate offsets (custom tracking).
         bool applyCustomTrackRate(double raRate, double deRate);

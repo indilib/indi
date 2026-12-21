@@ -154,7 +154,7 @@ SAMPLES = {
     ":GW#": TEXT, ":Gu#": BIN, ":GU#": TEXT, ":h?#": TEXT, ":Gm#": TEXT, ":GX94#": TEXT,
     ":GRH#": TEXT, ":GDH#": TEXT, ":GSH#": TEXT, ":Sr05:30:00.0000#": BOOL, ":Sd+45*30:00.000#": BOOL,
     ":Sd-05*30:00.000#": BOOL, ":MS#": CHAR, ":MN#": CHAR, ":MP#": CHAR, ":GXU1#": TEXT, ":GXU9#": TEXT, ":CM#": TEXT, ":Q#": NONE,
-    ":hP#": BOOL, ":hR#": BOOL, ":hQ#": BOOL, ":hC#": NONE, ":hF#": NONE, ":hA0#": NONE, ":hA1#": NONE,
+    ":hP#": BOOL, ":hR#": BOOL, ":hQ#": BOOL, ":hC#": NONE, ":GE#": TEXT, ":hF#": NONE, ":hA0#": NONE, ":hA1#": NONE,
     ":hC1,0#": NONE, ":hC2,-30#": NONE,
     ":Te#": BOOL, ":Td#": BOOL, ":TQ#": NONE, ":TL#": NONE, ":TS#": NONE, ":TK#": NONE,
     ":T+#": NONE, ":T-#": NONE, ":TR#": NONE, ":To#": BOOL, ":Tr#": BOOL, ":Tn#": BOOL,

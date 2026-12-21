@@ -46,6 +46,21 @@ target_link_libraries(test_onstepxstatus
 
 add_test(test-onstepxstatus test_onstepxstatus)
 
+add_executable(test_onstepxhoming
+    test_onstepxhoming.cpp
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/onstepx/OnStepXHoming.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/onstepx/OnStepXStatus.cpp"
+)
+
+target_link_libraries(test_onstepxhoming
+    indidriver
+    ${GTEST_BOTH_LIBRARIES}
+    ${GMOCK_LIBRARIES}
+    ${CMAKE_THREAD_LIBS_INIT}
+)
+
+add_test(test-onstepxhoming test_onstepxhoming)
+
 add_executable(test_onstepxsite
     test_onstepxsite.cpp
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/onstepx/OnStepXSite.cpp"
@@ -66,6 +81,7 @@ add_executable(test_onstepxlimits
     test_onstepxlimits.cpp
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/onstepx/OnStepXLimits.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/onstepx/OnStepXComm.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/onstepx/OnStepXStatus.cpp"
 )
 
 target_link_libraries(test_onstepxlimits

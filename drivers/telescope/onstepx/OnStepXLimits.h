@@ -28,7 +28,8 @@
       :SXE9,[n]#   — set meridian limit East (reply '1')
       :SXEA,[n]#   — set meridian limit West (reply '1')
                      Meridian limits apply to a GEM only (firmware Limits.cpp).
-      :hC#         — find home (no reply, even on failure)
+      :hC#         — find home (no reply, even on failure), sent with
+      :GE#         — last command error, "CC#", to see whether it was refused
       :hF#         — set current position as home (no reply, even on failure)
       :hA0/1#      — home-at-boot: 0=off, 1=on (no reply)
       :hC1,[n]#    — home offset axis 1 in arcsec (requires hasHomeSense; no reply)

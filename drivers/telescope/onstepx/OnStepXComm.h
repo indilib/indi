@@ -82,6 +82,13 @@ class OnStepXComm
         // Firmware sends nothing back.  Returns false only if the write fails.
         bool sendNoReply(const char *cmd);
 
+        // As sendNoReply(), followed by :GE# (last command error), for commands
+        // that can be refused without a reply.  error is the firmware's
+        // CommandError (0 = accepted), or -1 if it could not be read.  Every
+        // command on the channel overwrites the error, so both go out in one
+        // write under one lock.  Returns false only if the write fails.
+        bool sendNoReplyCheckError(const char *cmd, int &error, int timeout_ms = 3000);
+
         // As sendNoReply(), but without first waiting out a pending resync
         // (up to RESYNC_MAX_MS after a controller stall).  For stop commands
         // such as :Q#: with no reply there is nothing a late byte could be

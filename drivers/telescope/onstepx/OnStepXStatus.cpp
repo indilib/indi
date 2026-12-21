@@ -457,6 +457,28 @@ const char *OnStepXStatus::gotoErrorText(char code)
 }
 
 // ---------------------------------------------------------------------------
+// commandErrorText — :GE# code.  The slew errors, CE_SLEW_ERR_BELOW_HORIZON (15)
+// to CE_SLEW_ERR_UNSPECIFIED (23), are the ones :MS# reports as '1' to '9'.
+// ---------------------------------------------------------------------------
+const char *OnStepXStatus::commandErrorText(int code)
+{
+    constexpr int firstSlewError = 15, lastSlewError = 23;
+    if (code >= firstSlewError && code <= lastSlewError)
+        return gotoErrorText(static_cast<char>('1' + code - firstSlewError));
+    switch (code)
+    {
+        case 0:
+            return "none";
+        case 2:
+            return "command unknown";
+        case 9:
+            return "mount is parked";
+        default:
+            return "unknown error";
+    }
+}
+
+// ---------------------------------------------------------------------------
 // errorText — general error code (firmware Limits::errorCode(), GeneralErrors)
 // ---------------------------------------------------------------------------
 const char *OnStepXStatus::errorText(int code)

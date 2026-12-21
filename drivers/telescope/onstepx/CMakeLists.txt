@@ -10,6 +10,7 @@ add_executable(indi_onstepx
     OnStepXDriverStatus.cpp
     OnStepXFocuser.cpp
     OnStepXGuide.cpp
+    OnStepXHoming.cpp
     OnStepXInfo.cpp
     OnStepXLimits.cpp
     OnStepXMeridian.cpp

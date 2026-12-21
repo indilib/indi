@@ -92,6 +92,9 @@ class OnStepXStatus
         // Text for a goto/sync/flip error digit ('1'..'9', as :MS# replies).
         static const char *gotoErrorText(char code);
 
+        // Text for a :GE# last command error (firmware CommandErrors.h).
+        static const char *commandErrorText(int code);
+
         // Text for MountStatus::errorCode (the firmware's general error).
         static const char *errorText(int code);
 

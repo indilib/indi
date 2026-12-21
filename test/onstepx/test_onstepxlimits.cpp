@@ -74,12 +74,43 @@ class LimitsTest : public ::testing::Test
 // ---------------------------------------------------------------------------
 // Home: Find
 // ---------------------------------------------------------------------------
-// :hC# and :hF# reply nothing in the firmware (even on failure), so the
-// driver must send them without waiting for a reply.
-TEST(LimitsHome, HomeFind_SendsHCWithoutWaiting)
+// :hC# and :hF# reply nothing in the firmware (even on failure).  :hC# is
+// followed by :GE#, which reports the last command error (sprintf "%02d").
+TEST(LimitsHome, HomeFind_RefusedByFirmwareFails)
 {
     MockFirmware fw;
     fw.setResponse(":hC", "");
+    fw.setResponse(":GE", "20#");       // CE_SLEW_ERR_OUTSIDE_LIMITS
+    OnStepXComm comm;
+    comm.setFd(fw.start());
+    OnStepXLimits limits;
+    limits.setComm(&comm);
+
+    EXPECT_FALSE(limits.homeFind());
+    EXPECT_EQ(fw.commands(), (std::vector<std::string> { ":hC", ":GE" }));
+    fw.stop();
+}
+
+// An unusable error reply doesn't show that the home was refused.
+TEST(LimitsHome, HomeFind_UnreadableErrorIsNotARefusal)
+{
+    MockFirmware fw;
+    fw.setResponse(":hC", "");
+    fw.setResponse(":GE", "2#");        // lost byte
+    OnStepXComm comm;
+    comm.setFd(fw.start());
+    OnStepXLimits limits;
+    limits.setComm(&comm);
+
+    EXPECT_TRUE(limits.homeFind());
+    fw.stop();
+}
+
+TEST(LimitsHome, HomeFind_SendsHC)
+{
+    MockFirmware fw;
+    fw.setResponse(":hC", "");
+    fw.setResponse(":GE", "00#");
     OnStepXComm comm;
     comm.setFd(fw.start());
     OnStepXLimits limits;
