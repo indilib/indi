@@ -137,6 +137,13 @@ std::string axisRate(uint8_t device, double rate)
     return std::string(command, 8);
 }
 
+// Fixed-rate passthrough command that stops one axis.
+std::string axisStop(uint8_t device)
+{
+    const char command[8] = {'P', 2, static_cast<char>(device), 0x24, 0, 0, 0, 0};
+    return std::string(command, 8);
+}
+
 std::string trackMode(char mode)
 {
     return std::string("T") + mode;
@@ -182,6 +189,26 @@ class CelestronUnderTest : public CelestronGPS
             double values[2] = {ra, dec};
             char *names[2] = {const_cast<char *>("RA"), const_cast<char *>("DEC")};
             ISNewNumber(getDeviceName(), "EQUATORIAL_EOD_COORD", values, names, 2);
+        }
+
+        // Start a manual motion, or stop it with element = nullptr.
+        void move(const char *property, const char *first, const char *second, const char *element)
+        {
+            ISState states[2] = {element == first ? ISS_ON : ISS_OFF, element == second ? ISS_ON : ISS_OFF};
+            char *names[2] = {const_cast<char *>(first), const_cast<char *>(second)};
+            ISNewSwitch(getDeviceName(), property, states, names, 2);
+        }
+
+        void moveNS(bool start)
+        {
+            static const char *north = "MOTION_NORTH";
+            move("TELESCOPE_MOTION_NS", north, "MOTION_SOUTH", start ? north : nullptr);
+        }
+
+        void moveWE(bool start)
+        {
+            static const char *west = "MOTION_WEST";
+            move("TELESCOPE_MOTION_WE", west, "MOTION_EAST", start ? west : nullptr);
         }
 
         // Turn tracking off, select Custom and set the rates, then turn tracking on.
@@ -423,6 +450,46 @@ TEST_F(CelestronGPSTest, disconnectStopsTheCustomRates)
     device.clear();
     driver.setSwitch("CONNECTION", "DISCONNECT");
     EXPECT_TRUE(device.commands().empty());
+}
+
+// A manual motion replaces the custom rate of its axis. Stopping it resumes that rate and leaves the other axis alone,
+// which may still be moving by hand.
+TEST_F(CelestronGPSTest, manualMotionResumesTheCustomRateOfItsAxis)
+{
+    driver.startCustomTracking(60, -30);
+    driver.moveNS(true);
+    driver.moveWE(true);
+
+    device.clear();
+    driver.moveNS(false);
+    EXPECT_EQ(device.commands(), std::vector<std::string>({axisStop(0x11), axisRate(0x11, -30)}));
+
+    device.clear();
+    driver.moveWE(false);
+    EXPECT_EQ(device.commands(), std::vector<std::string>({axisStop(0x10), axisRate(0x10, 60)}));
+    EXPECT_EQ(driver.trackState(), INDI::Telescope::SCOPE_TRACKING);
+
+    // Without custom tracking a manual motion only stops.
+    driver.setSwitch("TELESCOPE_TRACK_MODE", "TRACK_SIDEREAL");
+    driver.moveNS(true);
+    device.clear();
+    driver.moveNS(false);
+    EXPECT_EQ(device.commands(), std::vector<std::string>({axisStop(0x11)}));
+}
+
+// In the south the RA motor turns the other way, also when its rate is resumed.
+TEST_F(CelestronGPSTest, manualMotionResumesTheReversedRARateInTheSouth)
+{
+    driver.setSwitch("CONNECTION", "DISCONNECT");
+    handController.trackingMode = 3;
+    driver.setSwitch("CONNECTION", "CONNECT");
+    ASSERT_TRUE(driver.isConnected());
+    driver.startCustomTracking(60, 30);
+
+    driver.moveWE(true);
+    device.clear();
+    driver.moveWE(false);
+    EXPECT_EQ(device.commands(), std::vector<std::string>({axisStop(0x10), axisRate(0x10, -60)}));
 }
 
 // Connecting and loading the configuration must not move the mount. A configuration saved with Custom selected

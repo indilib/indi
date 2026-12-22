@@ -731,6 +731,10 @@ bool CelestronGPS::MoveNS(INDI_DIR_NS dir, TelescopeMotionCommand command)
             }
             else
                 LOGF_INFO("Movement toward %s halted.", (move == CELESTRON_N) ? "North" : "South");
+
+            // the manual motion replaced the custom rate of this axis only
+            if (customTrackingActive && !resumeAxisRate(AXIS_DE))
+                return false;
             break;
     }
 
@@ -762,6 +766,10 @@ bool CelestronGPS::MoveWE(INDI_DIR_WE dir, TelescopeMotionCommand command)
             }
             else
                 LOGF_INFO("Movement toward %s halted.", (move == CELESTRON_W) ? "West" : "East");
+
+            // the manual motion replaced the custom rate of this axis only
+            if (customTrackingActive && !resumeAxisRate(AXIS_RA))
+                return false;
             break;
     }
 
@@ -2181,6 +2189,17 @@ bool CelestronGPS::setAxisRates(double raRate, double deRate)
 {
     double raDirection = (fwInfo.celestronTrackMode == CTM_EQS) ? -1 : 1;
     return driver.set_custom_track_rate(raDirection * raRate, deRate);
+}
+
+bool CelestronGPS::resumeAxisRate(INDI_EQ_AXIS axis)
+{
+    double direction = (axis == AXIS_RA && fwInfo.celestronTrackMode == CTM_EQS) ? -1 : 1;
+    if (driver.set_axis_rate(axis == AXIS_RA ? CELESTRON_DEV_RA : CELESTRON_DEV_DEC,
+                             direction * TrackRateNP[axis].getValue()))
+        return true;
+
+    LOG_ERROR("Failed to resume custom tracking after the manual motion.");
+    return false;
 }
 
 bool CelestronGPS::startCustomTracking()

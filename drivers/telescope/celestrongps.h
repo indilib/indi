@@ -164,6 +164,7 @@ class CelestronGPS : public INDI::Telescope, public INDI::GuiderInterface, publi
         bool startCustomTracking();
         bool stopCustomTracking();
         bool setAxisRates(double raRate, double deRate);
+        bool resumeAxisRate(INDI_EQ_AXIS axis);
         bool customTrackingActive {false};
         // a GoTo or Park stopped custom tracking, and no tracking was started or switched off since
         bool customTrackingInterrupted {false};

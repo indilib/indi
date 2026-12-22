@@ -328,6 +328,8 @@ class CelestronDriver
         // The primary axis is azimuth for Alt-Az mounts and RA for equatorial mounts, the
         // secondary axis is altitude or Dec. Rates are clamped to +/- CELESTRON_MAX_CUSTOM_RATE.
         bool set_custom_track_rate(double primaryRate, double secondaryRate);
+        // the same for one motor, CELESTRON_DEV_RA or CELESTRON_DEV_DEC
+        bool set_axis_rate(int dev, double rate);
 
         // focuser commands
         bool foc_exists();      // read version
@@ -375,7 +377,6 @@ class CelestronDriver
                             bool ascii_cmd, bool ascii_resp);
         size_t send_passthrough(int dest, int cmd_id, const char *payload,
                                 size_t payload_len, char *resp, size_t response_len);
-        bool set_axis_rate(int dev, double rate);
 
         char response[MAX_RESP_SIZE];
         bool simulation = false;
