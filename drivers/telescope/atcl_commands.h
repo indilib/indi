@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include <cstring>
 #include <string>
 
 namespace atcl
@@ -90,6 +91,67 @@ ATCL_MNEM(kGetViewVel1, "KGv1");
 ATCL_MNEM(kGetViewVel2, "KGv2");
 ATCL_MNEM(kGetViewVel3, "KGv3");
 ATCL_MNEM(kGetViewVel4, "KGv4");
+
+/* The hand paddle has one Q key. It is quick-key slot 1, stored on the controller
+   as KSq1 immediately followed by the function name (KSq1DriftToggle).
+   Names are the Maestro Q-key functions from ATCL2_Client240605.xlsx / PrimeTCS-Ui.
+   Slots 2-7 are not read or written by this driver. */
+ATCL_MNEM(kGetQuickKey, "KGq1");
+ATCL_MNEM(kSetQuickKey, "KSq1");
+inline constexpr const char *kQuickKeyFunctions[] =
+{
+    "CalFromEnc", "CalFromLastGoTo", "DriftToggle", "FocusPulseToggle", "GoToAnchor", "GoToLast",
+    "GoToPark", "Hunt", "InvertToggle", "Mark", "MarkReturn", "MirrorToggle", "Momentary1",
+    "Momentary2", "Momentary3", "Nothing", "OneShot", "Return", "TimeStamp", "TrackLockOn",
+    "Toggle1", "Toggle2", "Toggle3", "Wobble"
+};
+inline constexpr int kQuickKeyFunctionCount =
+    static_cast<int>(sizeof(kQuickKeyFunctions) / sizeof(kQuickKeyFunctions[0]));
+static_assert(kQuickKeyFunctionCount == 24, "Maestro publishes 24 Q-key functions");
+
+/* Names are sent as the KSq1 parameter, so each one must be unique, printable, and
+   short enough that mnemonic + parameter fits in one ATCP command (49 characters). */
+constexpr bool quickKeyNamesFit()
+{
+    for (int i = 0; i < kQuickKeyFunctionCount; ++i)
+    {
+        const char *name = kQuickKeyFunctions[i];
+        if (name == nullptr || name[0] == '\0')
+            return false;
+        int length = 0;
+        for (const char *p = name; *p != '\0'; ++p)
+        {
+            if (static_cast<unsigned char>(*p) <= 0x20 || static_cast<unsigned char>(*p) > 0x7E)
+                return false;
+            ++length;
+        }
+        if (4 + length > 49)
+            return false;
+        for (int j = 0; j < i; ++j)
+        {
+            const char *other = kQuickKeyFunctions[j];
+            int k = 0;
+            while (name[k] != '\0' && name[k] == other[k])
+                ++k;
+            if (name[k] == '\0' && other[k] == '\0')
+                return false;
+        }
+    }
+    return true;
+}
+static_assert(quickKeyNamesFit(), "Q-key names must be unique, printable, and fit in one ATCL command");
+
+inline int quickKeyIndex(const char *value)
+{
+    if (value == nullptr)
+        return -1;
+    for (int i = 0; i < kQuickKeyFunctionCount; ++i)
+    {
+        if (std::strcmp(value, kQuickKeyFunctions[i]) == 0)
+            return i;
+    }
+    return -1;
+}
 ATCL_MNEM(kGetGuideVel, "KGvg");
 ATCL_MNEM(kSetGuideVel, "KSvg");
 ATCL_MNEM(kGetViewAccel, "KGva");

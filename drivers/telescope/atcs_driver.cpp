@@ -670,6 +670,17 @@ bool ATCS::updateProperties()
                             IPS_IDLE);
         defineProperty(SettingsFileTP);
         defineProperty(SettingsFileSP);
+        QKeySP.resize(0);
+        const int qSelected = atcl::quickKeyIndex(qKey_.c_str());
+        for (int f = 0; f < atcl::kQuickKeyFunctionCount; ++f)
+        {
+            INDI::WidgetSwitch node;
+            node.fill(atcl::kQuickKeyFunctions[f], atcl::kQuickKeyFunctions[f],
+                      f == qSelected ? ISS_ON : ISS_OFF);
+            QKeySP.push(std::move(node));
+        }
+        QKeySP.fill(dev, "ATCS_Q_KEY", "Q Key", atcl::kSetupTab, IP_RW, ISR_1OFMANY, 60, qKeyState());
+        defineProperty(QKeySP);
         for (int g = 0; g < atcl::kSetupGroupCount; ++g)
         {
             INDI::PropertyNumber &np = setupProperty(g);
@@ -840,6 +851,7 @@ bool ATCS::updateProperties()
         deleteProperty(PointingFileSP);
         deleteProperty(SettingsFileTP);
         deleteProperty(SettingsFileSP);
+        deleteProperty(QKeySP);
         deleteProperty(SiteTP);
         deleteProperty(TimeStatusTP);
         deleteProperty(GpsTimeSP);
@@ -898,8 +910,8 @@ bool ATCS::saveConfigItems(FILE *fp)
     NetGatewayTP.save(fp);
     if (propsDefined_)
         VerifyTimeoutNP.save(fp);
-    /* Steps/rev, the stage, and drift trim are not saved. A config load must not write
-       MSsx/MSsy. The controller is the source of the count; drift is a one-shot measurement. */
+    /* Steps/rev, the stage, drift trim, and the Q key are not saved. A config load must not
+       write MSsx/MSsy or KSq1. The controller stores those values; drift is a one-shot measurement. */
     return true;
 }
 
@@ -1324,6 +1336,31 @@ bool ATCS::readStaticConfig()
     const char *vels[] = {atcl::kGetViewVel1, atcl::kGetViewVel2, atcl::kGetViewVel3, atcl::kGetViewVel4};
     for (int i = 0; i < 4; ++i)
         take(vels[i], viewVel_[i]);
+    {
+        std::string quickKey;
+        const bool got = readText(atcl::kGetQuickKey, quickKey);
+        if (got && atcl::quickKeyIndex(quickKey.c_str()) >= 0)
+        {
+            qKey_ = quickKey;
+            qKeyUnreadable_ = false;
+        }
+        else
+        {
+            qKey_.clear();
+            if (got && !quickKey.empty())
+            {
+                /* The controller answered with a function this driver does not publish.
+                   Leave the switch Idle so a later choice still replaces that one slot. */
+                qKeyUnreadable_ = false;
+                LOGF_WARN("Q Key is '%s', which is not a known function. Nothing is selected.", quickKey.c_str());
+            }
+            else
+            {
+                qKeyUnreadable_ = true;
+                LOG_ERROR("Q Key was not read.");
+            }
+        }
+    }
     take(atcl::kGetVelMaxX, velMaxX_);
     take(atcl::kGetVelMaxY, velMaxY_);
 
@@ -1677,6 +1714,8 @@ void ATCS::publishSetup()
         sp[1].setState(first ? ISS_OFF : ISS_ON);
         sp.apply();
     }
+    /* A full settings file can change KSq1. readStaticConfig() has already stored the reply. */
+    showQKey(qKeyState());
 }
 
 bool ATCS::readFileSetting(const std::string &getter, std::string &value)
@@ -1992,9 +2031,11 @@ bool ATCS::Handshake()
         return handshakeTcp();
 
     /* A reconnect must send the current weather again. The previous controller
-       may not hold what this driver last wrote. */
+       may not hold what this driver last wrote. The Q key is read again below;
+       do not keep the previous controller's assignment. */
     resetWeatherTracking();
     weatherObs_ = {};
+    resetQuickKey();
     link_.reset();
     transport_ = std::make_unique<atcl::FdTransport>(PortFD);
     session_ = std::make_unique<atcl::ATCLSession>(*transport_);
@@ -2032,9 +2073,11 @@ bool ATCS::handshakeTcp()
 {
     /* Drop the previous link before replacing the transport it references.
        No termios, RTS, enter byte, packet-sequence enable, or SSCN on this path.
-       Same weather-state reset as the serial handshake. */
+       Same weather-state and Q-key reset as the serial handshake. readStaticConfig()
+       reads KGq1 again before the switch is published. */
     resetWeatherTracking();
     weatherObs_ = {};
+    resetQuickKey();
     link_.reset();
     session_.reset();
     internal_ = false;
@@ -3075,6 +3118,31 @@ bool ATCS::SetDefaultPark()
 {
     LOG_INFO("ATCS has no default-park command. Park position lives in the controller.");
     return false;
+}
+
+void ATCS::resetQuickKey()
+{
+    qKey_.clear();
+    qKeyUnreadable_ = true;
+}
+
+IPState ATCS::qKeyState() const
+{
+    if (atcl::quickKeyIndex(qKey_.c_str()) >= 0)
+        return IPS_OK;
+    return qKeyUnreadable_ ? IPS_ALERT : IPS_IDLE;
+}
+
+void ATCS::showQKey(IPState state)
+{
+    if (!propsDefined_)
+        return;
+    QKeySP.reset();
+    const int selected = atcl::quickKeyIndex(qKey_.c_str());
+    if (selected >= 0)
+        QKeySP[selected].setState(ISS_ON);
+    QKeySP.setState(state);
+    QKeySP.apply();
 }
 
 bool ATCS::applySlewIndex(int index, bool allowUnalignedCap)
@@ -4145,6 +4213,67 @@ bool ATCS::ISNewSwitch(const char *dev, const char *name, ISState *states, char 
             if (tcpConnection != nullptr && getActiveConnection() == tcpConnection)
                 useControllerAddressForTcp();
             return ok;
+        }
+        if (propsDefined_ && QKeySP.isNameMatch(name))
+        {
+            /* KSq1 stores which function the hand controller's Q key runs. It does not
+               move the mount, so Setup Arm and a stopped mount are not required.
+               The controller keeps the assignment. A config load must not write it back. */
+            if (isConfigLoading())
+            {
+                showQKey(qKeyState());
+                return true;
+            }
+            const std::string previous = qKey_;
+            const bool previousUnreadable = qKeyUnreadable_;
+            /* update() rejects a 1-of-many message with no switch on and puts the old
+               choice back as Idle. That is still a rejected change. */
+            const bool accepted = QKeySP.update(states, names, n);
+            const int index = QKeySP.findOnSwitchIndex();
+            if (!accepted || index < 0 || index >= atcl::kQuickKeyFunctionCount)
+            {
+                qKey_ = previous;
+                qKeyUnreadable_ = previousUnreadable;
+                showQKey(IPS_ALERT);
+                LOG_ERROR("Q Key was not changed. Select one function.");
+                return true;
+            }
+            const char *value = atcl::kQuickKeyFunctions[index];
+            if (previous == value)
+            {
+                qKeyUnreadable_ = false;
+                showQKey(IPS_OK);
+                return true;
+            }
+            if (!execOk(atcl::kSetQuickKey, value))
+            {
+                qKey_ = previous;
+                qKeyUnreadable_ = previousUnreadable;
+                showQKey(IPS_ALERT);
+                LOG_ERROR("Q Key was not changed.");
+                return true;
+            }
+            std::string readback;
+            if (!readText(atcl::kGetQuickKey, readback))
+            {
+                qKey_.clear();
+                qKeyUnreadable_ = true;
+                showQKey(IPS_ALERT);
+                LOG_ERROR("Q Key was written but the controller did not report it back.");
+                return true;
+            }
+            if (atcl::quickKeyIndex(readback.c_str()) < 0)
+            {
+                qKey_.clear();
+                qKeyUnreadable_ = true;
+                showQKey(IPS_ALERT);
+                LOGF_ERROR("Q Key reported '%s', which is not a known function.", readback.c_str());
+                return true;
+            }
+            qKey_ = readback;
+            qKeyUnreadable_ = false;
+            showQKey(IPS_OK);
+            return true;
         }
         if (AlignTypeSP.isNameMatch(name))
         {
