@@ -269,6 +269,7 @@ class StreamManagerPrivate
         std::atomic<bool> isStreaming { false };
         std::atomic<bool> isRecording { false };
         std::atomic<bool> isRecordingAboutToClose { false };
+        std::atomic<bool> isRecordingClosing { false };
         bool hasStreamingExposure { true };
 
         // Recorder

@@ -340,8 +340,7 @@ bool StreamManager::updateProperties()
  * Binned frame must be sent from the camera driver for this to work consistentaly for all drivers.*/
 void StreamManagerPrivate::newFrame(const uint8_t * buffer, uint32_t nbytes, uint64_t timestamp)
 {
-    // close the data stream on the same thread as the data stream
-    // manually triggered to stop recording.
+    // The recorder failed: close the recording. The user stops it from ISNewSwitch() instead.
     if (isRecordingAboutToClose)
     {
         stopRecording();
@@ -801,10 +800,9 @@ bool StreamManagerPrivate::startRecording()
         if (isStreaming == false && dynamic_cast<INDI::CCD * >(currentDevice)->StartStreaming() == false)
         {
             LOG_ERROR("Failed to start recording.");
-            RecordStreamSP.setState(IPS_ALERT);
-            RecordStreamSP.reset();
-            RecordStreamSP[RECORD_OFF].setState(ISS_ON);
-            RecordStreamSP.apply();
+            std::lock_guard<std::mutex> lock(recordMutex);
+            recorder->close();
+            return false;
         }
     }
     else if(currentDevice->getDriverInterface() & INDI::DefaultDevice::SENSOR_INTERFACE)
@@ -812,10 +810,9 @@ bool StreamManagerPrivate::startRecording()
         if (isStreaming == false && dynamic_cast<INDI::SensorInterface * >(currentDevice)->StartStreaming() == false)
         {
             LOG_ERROR("Failed to start recording.");
-            RecordStreamSP.setState(IPS_ALERT);
-            RecordStreamSP.reset();
-            RecordStreamSP[RECORD_OFF].setState(ISS_ON);
-            RecordStreamSP.apply();
+            std::lock_guard<std::mutex> lock(recordMutex);
+            recorder->close();
+            return false;
         }
     }
     isRecording = true;
@@ -824,8 +821,15 @@ bool StreamManagerPrivate::startRecording()
 
 bool StreamManagerPrivate::stopRecording(bool force)
 {
-    if (!isRecording && force == false)
+    // The user and the thread that delivers the frames may both stop the recording: only one of them does it.
+    if (isRecordingClosing.exchange(true))
         return true;
+
+    if (!isRecording && force == false)
+    {
+        isRecordingClosing = false;
+        return true;
+    }
 
     if(currentDevice->getDriverInterface() & INDI::DefaultDevice::CCD_INTERFACE)
     {
@@ -846,6 +850,7 @@ bool StreamManagerPrivate::stopRecording(bool force)
         std::lock_guard<std::mutex> lock(recordMutex);
         recorder->close();
     }
+    isRecordingClosing = false;
 
     if (force)
         return false;
@@ -932,7 +937,9 @@ bool StreamManagerPrivate::ISNewSwitch(const char * dev, const char * name, ISSt
             if (isRecording)
             {
                 LOG_INFO("Recording stream has been disabled. Closing the stream...");
-                isRecordingAboutToClose = true;
+                // Stop here and not on the next frame: no more frames may arrive, and drivers may wait in
+                // StopStreaming() for the thread that delivers them.
+                stopRecording();
             }
         }
 
