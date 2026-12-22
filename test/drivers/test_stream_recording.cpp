@@ -199,6 +199,17 @@ TEST_F(StreamRecordingTest, keeps_streaming_after_the_recording_stops)
     EXPECT_EQ(driver.stops, 1);
 }
 
+// No client acknowledges the first preview here, so the second one waits for that and is sent late
+TEST_F(StreamRecordingTest, can_be_destroyed_while_a_preview_is_sent)
+{
+    MockStreamDriver driver(directory);
+
+    driver.stream(true);
+    // Previews are limited to 10 per second. Frames are at least 5 ms apart, so 60 of them allow a second preview
+    EXPECT_TRUE(driver.waitForFrames(60));
+    driver.stream(false);
+}
+
 TEST_F(StreamRecordingTest, is_idle_when_the_camera_fails_to_start)
 {
     MockStreamDriver driver(directory);

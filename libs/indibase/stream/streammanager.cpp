@@ -494,8 +494,9 @@ void StreamManagerPrivate::asyncStreamThread()
     std::vector<uint8_t> subframeBuffer;  // Subframe buffer for recording/streaming
     std::vector<uint8_t> downscaleBuffer; // Downscale buffer for streaming
 
-    INDI::SingleThreadPool previewThreadPool;
+    // The preview thread uses the timer, so the pool is declared last: its destructor waits for that thread
     INDI::ElapsedTimer previewElapsed;
+    INDI::SingleThreadPool previewThreadPool;
 
     while(!framesThreadTerminate)
     {
