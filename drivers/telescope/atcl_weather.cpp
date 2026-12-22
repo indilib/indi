@@ -43,13 +43,15 @@ void takeChannel(bool numeric, double value, double lo, double hi, bool &ok, dou
         reject = "non-finite";
         return;
     }
+    /* Keep the number when it is out of range. A sea-level reading above 1500 hPa
+       can still be a valid station pressure after the elevation conversion. */
+    kept = value;
     if (value < lo || value > hi)
     {
         reject = "out-of-range";
         return;
     }
     ok = true;
-    kept = value;
 }
 
 } // namespace
@@ -121,6 +123,49 @@ WeatherObservation readWeatherMessage(const WeatherMessage &message)
 
     if (!obs.temperature && !obs.pressure && obs.temperatureReject == nullptr && obs.pressureReject == nullptr)
         obs.messageReject = "missing";
+    return obs;
+}
+
+bool stationPressureFromSeaLevel(double seaLevelMb, double elevationM, bool temperatureValid, double temperatureC,
+                                 double &stationMb)
+{
+    if (!std::isfinite(seaLevelMb) || !std::isfinite(elevationM))
+        return false;
+    /* ISA sea-level temperature. A missing or unusable sample uses this. */
+    double kelvin = 288.15;
+    if (temperatureValid && std::isfinite(temperatureC))
+    {
+        const double candidate = temperatureC + 273.15;
+        if (candidate > 0.0)
+            kelvin = candidate;
+    }
+    const double base = 1.0 - (0.0065 * elevationM) / kelvin;
+    if (!(base > 0.0))
+        return false;
+    const double station = seaLevelMb * std::pow(base, 5.25588);
+    if (!std::isfinite(station))
+        return false;
+    stationMb = station;
+    return true;
+}
+
+WeatherObservation seaLevelToStationPressure(const WeatherObservation &observation, double elevationM)
+{
+    WeatherObservation obs = observation;
+    const bool outOfRange = obs.pressureReject != nullptr && std::strcmp(obs.pressureReject, "out-of-range") == 0;
+    if (!obs.pressure && !outOfRange)
+        return obs;
+    double station = 0;
+    if (!stationPressureFromSeaLevel(obs.pressureMb, elevationM, obs.temperature, obs.temperatureC, station) ||
+            station < kWeatherPressureMinMb || station > kWeatherPressureMaxMb)
+    {
+        obs.pressure = false;
+        obs.pressureReject = "out-of-range";
+        return obs;
+    }
+    obs.pressure = true;
+    obs.pressureMb = station;
+    obs.pressureReject = nullptr;
     return obs;
 }
 

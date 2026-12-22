@@ -300,6 +300,13 @@ bool ATCS::initProperties()
     RefractionSourceSP.fill(getDeviceName(), "ATCS_REFRACTION_SOURCE", "Refraction Source", atcl::kPointingTab, IP_RW,
                             ISR_1OFMANY, 60, IPS_IDLE);
     RefractionSourceSP.load();
+    /* Refraction needs local station pressure. Several weather drivers publish sea-level
+       pressure instead, so the driver can convert with the site elevation. */
+    WeatherPressureSP[0].fill("ATCS_PRESSURE_STATION", "Station (Local)", ISS_ON);
+    WeatherPressureSP[1].fill("ATCS_PRESSURE_SEALEVEL", "Sea-Level (QNH)", ISS_OFF);
+    WeatherPressureSP.fill(getDeviceName(), "ATCS_WEATHER_PRESSURE_TYPE", "Weather Pressure", atcl::kPointingTab, IP_RW,
+                           ISR_1OFMANY, 60, IPS_IDLE);
+    WeatherPressureSP.load();
     return true;
 }
 
@@ -665,7 +672,10 @@ bool ATCS::updateProperties()
             defineProperty(np);
             /* After Refraction, still on the Pointing tab, so the tab order stays put. */
             if (std::strcmp(spec.property, "ATCS_REFRACTION_SET") == 0)
+            {
                 defineProperty(RefractionSourceSP);
+                defineProperty(WeatherPressureSP);
+            }
             if (g == 0)
             {
                 defineProperty(DriftTrimNP);
@@ -795,6 +805,7 @@ bool ATCS::updateProperties()
         for (int g = 0; g < atcl::kSetupGroupCount; ++g)
             deleteProperty(setupProperty(g));
         deleteProperty(RefractionSourceSP);
+        deleteProperty(WeatherPressureSP);
         for (int c = 0; c < atcl::kChoiceCount; ++c)
             deleteProperty(choiceProperty(c));
         deleteProperty(SetupArmSP);
@@ -851,6 +862,7 @@ bool ATCS::saveConfigItems(FILE *fp)
     LocationPolicySP.save(fp);
     DisconnectPolicySP.save(fp);
     RefractionSourceSP.save(fp);
+    WeatherPressureSP.save(fp);
     PointingFileTP.save(fp);
     SettingsFileTP.save(fp);
     NetPasscodeTP.save(fp);
@@ -1824,6 +1836,10 @@ bool ATCS::Handshake()
     if (tcpConnection != nullptr && getActiveConnection() == tcpConnection)
         return handshakeTcp();
 
+    /* A reconnect must send the current weather again. The previous controller
+       may not hold what this driver last wrote. */
+    resetWeatherTracking();
+    weatherObs_ = {};
     link_.reset();
     transport_ = std::make_unique<atcl::FdTransport>(PortFD);
     session_ = std::make_unique<atcl::ATCLSession>(*transport_);
@@ -1860,7 +1876,10 @@ bool ATCS::Handshake()
 bool ATCS::handshakeTcp()
 {
     /* Drop the previous link before replacing the transport it references.
-       No termios, RTS, enter byte, packet-sequence enable, or SSCN on this path. */
+       No termios, RTS, enter byte, packet-sequence enable, or SSCN on this path.
+       Same weather-state reset as the serial handshake. */
+    resetWeatherTracking();
+    weatherObs_ = {};
     link_.reset();
     session_.reset();
     internal_ = false;
@@ -4598,13 +4617,41 @@ bool ATCS::ISNewSwitch(const char *dev, const char *name, ISState *states, char 
             const bool now = refractionFromWeather();
             if (now && !was)
             {
-                weatherAttempted_ = false;
+                resetWeatherTracking();
                 if (!isConfigLoading())
                     LOG_INFO("Refraction source is the weather station.");
                 pushWeather();
             }
             else if (!now && was && !isConfigLoading())
                 LOG_INFO("Refraction source is manual.");
+            return true;
+        }
+        if (WeatherPressureSP.isNameMatch(name))
+        {
+            const bool wasSea = seaLevelPressure();
+            WeatherPressureSP.update(states, names, n);
+            WeatherPressureSP.setState(IPS_OK);
+            WeatherPressureSP.apply();
+            if (seaLevelPressure() == wasSea)
+                return true;
+            resetWeatherTracking();
+            if (!isConfigLoading())
+            {
+                if (seaLevelPressure())
+                {
+                    LOG_INFO("Weather pressure is sea-level (QNH). It is converted to station pressure.");
+                    if (LocationNP[LOCATION_ELEVATION].getValue() == 0.0)
+                    {
+                        weatherElevWarned_ = true;
+                        LOG_WARN("Sea-level pressure is selected and site elevation is 0 m. Set the site "
+                                 "elevation, or the sea-level value is used as station pressure.");
+                    }
+                }
+                else
+                    LOG_INFO("Weather pressure is local station pressure.");
+            }
+            if (refractionFromWeather())
+                pushWeather();
             return true;
         }
     }
@@ -4696,7 +4743,15 @@ bool ATCS::writeNetworkText(INDI::PropertyText &tp, char *texts[], char *names[]
 
 bool ATCS::ISSnoopDevice(XMLEle *root)
 {
-    ingestWeather(root);
+    /* WeatherInterface defines WEATHER_PARAMETERS as Ok with every element at 0
+       before the first reading. That defNumberVector is not a sample: 0 °C would
+       be sent and the 5-minute hold would hide the real update that follows. */
+    if (root != nullptr)
+    {
+        const char *tag = tagXMLEle(root);
+        if (tag != nullptr && std::strcmp(tag, "setNumberVector") == 0)
+            ingestWeather(root);
+    }
     /* These two properties are the GPS snoops. Ignore them so an external GPS
        cannot replace the controller clock or site. Dome park still reaches the base. */
     if (root != nullptr)
@@ -4731,10 +4786,7 @@ bool ATCS::ISNewText(const char *dev, const char *name, char *texts[], char *nam
             if (previous != current)
             {
                 weatherObs_ = {};
-                weatherAttempted_ = false;
-                weatherHaveTemp_ = false;
-                weatherHavePres_ = false;
-                weatherNoted_ = nullptr;
+                resetWeatherTracking();
             }
             watchWeather();
             if (refractionFromWeather())
@@ -4822,6 +4874,23 @@ bool ATCS::refractionFromWeather() const
     return RefractionSourceSP.count() > 1 && RefractionSourceSP[1].getState() == ISS_ON;
 }
 
+bool ATCS::seaLevelPressure() const
+{
+    return WeatherPressureSP.count() > 1 && WeatherPressureSP[1].getState() == ISS_ON;
+}
+
+void ATCS::resetWeatherTracking()
+{
+    weatherAttempted_ = false;
+    weatherHaveTemp_ = false;
+    weatherHavePres_ = false;
+    weatherTemp_ = 0;
+    weatherPres_ = 0;
+    weatherNoted_ = nullptr;
+    weatherElevWarned_ = false;
+    weatherAttemptAt_ = {};
+}
+
 const char *ATCS::refractionSetter(const char *element) const
 {
     for (int i = 0; i < atcl::kSetupFieldCount; ++i)
@@ -4862,11 +4931,11 @@ void ATCS::ingestWeather(XMLEle *root)
     pushWeather();
 }
 
-void ATCS::noteWeatherReject()
+void ATCS::noteWeatherReject(const atcl::WeatherObservation &obs)
 {
     if (!refractionFromWeather())
         return;
-    const char *reasons[] = {weatherObs_.messageReject, weatherObs_.temperatureReject, weatherObs_.pressureReject};
+    const char *reasons[] = {obs.messageReject, obs.temperatureReject, obs.pressureReject};
     for (const char *reason : reasons)
     {
         if (reason == nullptr)
@@ -4956,6 +5025,21 @@ void ATCS::pushWeather()
 {
     if (!isConnected() || !propsDefined_ || internal_ || seeking_ || (!session_ && !link_))
         return;
+    atcl::WeatherObservation obs = weatherObs_;
+    if (seaLevelPressure())
+    {
+        const double elevation = LocationNP[LOCATION_ELEVATION].getValue();
+        const bool havePressure = obs.pressure || (obs.pressureReject != nullptr &&
+                                  std::strcmp(obs.pressureReject, "out-of-range") == 0);
+        if (havePressure && elevation == 0.0 && !weatherElevWarned_)
+        {
+            weatherElevWarned_ = true;
+            LOG_WARN("Sea-level pressure is selected and site elevation is 0 m. Set the site "
+                     "elevation, or the sea-level value is used as station pressure.");
+        }
+        if (havePressure)
+            obs = atcl::seaLevelToStationPressure(obs, elevation);
+    }
     atcl::WeatherGate gate;
     gate.automatic = refractionFromWeather();
     gate.attempted = weatherAttempted_;
@@ -4964,10 +5048,10 @@ void ATCS::pushWeather()
     gate.havePressure = weatherHavePres_;
     gate.temperatureC = weatherTemp_;
     gate.pressureMb = weatherPres_;
-    const atcl::WeatherPush push = atcl::selectWeatherPush(weatherObs_, gate);
+    const atcl::WeatherPush push = atcl::selectWeatherPush(obs, gate);
     if (!gate.automatic)
         return;
-    noteWeatherReject();
+    noteWeatherReject(obs);
     if (!push.temperature && !push.pressure)
         return;
     if (setupWriteBlocked(false) != nullptr)
@@ -4994,8 +5078,7 @@ void ATCS::pushWeather()
     if (!wroteTemp && !wrotePressure)
         return;
     publishRefractionUpdate(wrotePressure, push.pressureMb, wroteTemp, push.temperatureC);
-    if (weatherObs_.messageReject == nullptr && weatherObs_.temperatureReject == nullptr &&
-            weatherObs_.pressureReject == nullptr)
+    if (obs.messageReject == nullptr && obs.temperatureReject == nullptr && obs.pressureReject == nullptr)
         weatherNoted_ = nullptr;
     const char *from = weatherDeviceName();
     if (from == nullptr || from[0] == '\0')

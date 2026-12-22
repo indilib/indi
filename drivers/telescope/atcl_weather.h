@@ -17,10 +17,11 @@
     Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
 
     INDI::Weather publishes WEATHER_PARAMETERS. Temperature is
-    WEATHER_TEMPERATURE in °C. Station pressure is WEATHER_PRESSURE in
-    hPa/mbar (WeatherFlow Tempest). Older drivers such as Vantage and MBox
-    name that element WEATHER_BAROMETER, in the same unit. ATCS PSrp is
-    millibars, so the number is copied through.
+    WEATHER_TEMPERATURE in °C. Pressure is WEATHER_PRESSURE in hPa/mbar
+    (WeatherFlow Tempest). Older drivers such as Vantage and MBox name that
+    element WEATHER_BAROMETER, in the same unit. ATCS PSrp is millibars.
+    Some drivers publish sea-level pressure; stationPressureFromSeaLevel
+    converts that to the local station pressure refraction needs.
 */
 
 #pragma once
@@ -66,7 +67,21 @@ struct WeatherObservation
     const char *pressureReject = nullptr;
 };
 
+/* pressureMb and temperatureC keep the parsed number when the channel is
+   out of range, so a sea-level reading can be converted before that check. */
 WeatherObservation readWeatherMessage(const WeatherMessage &message);
+
+/* International barometric formula, troposphere lapse 0.0065 K/m:
+   P_station = P_sealevel * (1 - 0.0065 * elevation_m / T_kelvin) ^ 5.25588.
+   temperatureC (T_kelvin = temperatureC + 273.15) is used when temperatureValid
+   and that kelvin is positive. Otherwise T_kelvin is the ISA 288.15 K.
+   Returns false when an input is not finite or the base is not positive. */
+bool stationPressureFromSeaLevel(double seaLevelMb, double elevationM, bool temperatureValid, double temperatureC,
+                                 double &stationMb);
+
+/* Copies observation and, when it holds a finite pressure, replaces pressureMb
+   with the station pressure before the 100–1500 hPa check. */
+WeatherObservation seaLevelToStationPressure(const WeatherObservation &observation, double elevationM);
 
 /* attempted is false until the driver has tried a write in this Auto session.
    The first accepted sample is sent immediately. Later samples wait for

@@ -194,3 +194,56 @@ TEST(WeatherSnoop, DeadbandAndRateLimit)
     EXPECT_TRUE(pressurePush.pressure);
     EXPECT_NEAR(pressurePush.pressureMb, 903.90, 1e-6);
 }
+
+/* P_station = P_sealevel * (1 - 0.0065 * h / T) ^ 5.25588.
+   Expected values are that formula at ISA 288.15 K unless a temperature is named. */
+TEST(WeatherSnoop, SeaLevelToStationPressure)
+{
+    double station = 0;
+    ASSERT_TRUE(atcl::stationPressureFromSeaLevel(1013.25, 0.0, false, 0.0, station));
+    EXPECT_DOUBLE_EQ(station, 1013.25);
+
+    ASSERT_TRUE(atcl::stationPressureFromSeaLevel(1013.25, 1000.0, false, 0.0, station));
+    EXPECT_NEAR(station, 898.7456253218, 1e-6);
+
+    ASSERT_TRUE(atcl::stationPressureFromSeaLevel(1013.25, 2000.0, false, 0.0, station));
+    EXPECT_NEAR(station, 794.9520124674, 1e-6);
+    const double isa2000 = station;
+
+    double atZeroC = 0;
+    ASSERT_TRUE(atcl::stationPressureFromSeaLevel(1013.25, 2000.0, true, 0.0, atZeroC));
+    EXPECT_NEAR(atZeroC, 784.1711722627, 1e-6);
+    EXPECT_GT(std::fabs(atZeroC - isa2000), 1.0);
+
+    double fallback = 0;
+    ASSERT_TRUE(atcl::stationPressureFromSeaLevel(1013.25, 2000.0, true, std::nan(""), fallback));
+    EXPECT_NEAR(fallback, isa2000, 1e-6);
+
+    ASSERT_TRUE(atcl::stationPressureFromSeaLevel(1013.25, -100.0, false, 0.0, station));
+    EXPECT_NEAR(station, 1025.3209530231, 1e-6);
+    EXPECT_GT(station, 1013.25);
+
+    EXPECT_FALSE(atcl::stationPressureFromSeaLevel(1013.25, 50000.0, false, 0.0, station));
+    EXPECT_FALSE(atcl::stationPressureFromSeaLevel(std::nan(""), 0.0, false, 0.0, station));
+    EXPECT_FALSE(atcl::stationPressureFromSeaLevel(1013.25, std::nan(""), true, 15.0, station));
+
+    const auto seaLevel = observe("Ok", {el("WEATHER_TEMPERATURE", 15.0), el("WEATHER_PRESSURE", 1013.25)});
+    const auto unchanged = atcl::seaLevelToStationPressure(seaLevel, 0.0);
+    EXPECT_TRUE(unchanged.pressure);
+    EXPECT_DOUBLE_EQ(unchanged.pressureMb, 1013.25);
+
+    /* 1600 hPa is outside 100–1500 until the elevation conversion. 15 °C is ISA 288.15 K. */
+    const auto high = observe("Ok", {el("WEATHER_TEMPERATURE", 15.0), el("WEATHER_PRESSURE", 1600.0)});
+    EXPECT_FALSE(high.pressure);
+    EXPECT_STREQ(high.pressureReject, "out-of-range");
+    EXPECT_NEAR(high.pressureMb, 1600.0, 1e-9);
+    const auto converted = atcl::seaLevelToStationPressure(high, 2000.0);
+    EXPECT_TRUE(converted.pressure);
+    EXPECT_EQ(converted.pressureReject, nullptr);
+    EXPECT_NEAR(converted.pressureMb, 1255.2906192429, 1e-6);
+
+    const auto low = observe("Ok", {el("WEATHER_TEMPERATURE", 15.0), el("WEATHER_PRESSURE", 50.0)});
+    const auto stillLow = atcl::seaLevelToStationPressure(low, 2000.0);
+    EXPECT_FALSE(stillLow.pressure);
+    EXPECT_STREQ(stillLow.pressureReject, "out-of-range");
+}

@@ -175,9 +175,11 @@ class ATCS : public INDI::Telescope
         const char *weatherDeviceName() const;
         void watchWeather();
         bool refractionFromWeather() const;
+        bool seaLevelPressure() const;
+        void resetWeatherTracking();
         void ingestWeather(XMLEle *root);
         void pushWeather();
-        void noteWeatherReject();
+        void noteWeatherReject(const atcl::WeatherObservation &obs);
         void publishRefractionUpdate(bool pressure, double mb, bool temperature, double celsius);
         void adoptRefractionBaseline();
         const char *refractionSetter(const char *element) const;
@@ -308,6 +310,7 @@ class ATCS : public INDI::Telescope
         double weatherTemp_ = 0;
         double weatherPres_ = 0;
         const char *weatherNoted_ = nullptr;
+        bool weatherElevWarned_ = false;
         std::chrono::steady_clock::time_point weatherAttemptAt_{};
         double parkAxial_[2] {};
         double homeIndex_[2] {};
@@ -402,6 +405,7 @@ class ATCS : public INDI::Telescope
         INDI::PropertyText PointingTP {1};
         INDI::PropertyNumber RefractionNP {2};
         INDI::PropertySwitch RefractionSourceSP {2};
+        INDI::PropertySwitch WeatherPressureSP {2};
         INDI::PropertyText SiteTP {1};
         INDI::PropertyText TimeStatusTP {1};
         INDI::PropertySwitch GpsTimeSP {2};
