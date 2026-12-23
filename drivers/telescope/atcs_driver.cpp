@@ -4072,7 +4072,18 @@ bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char 
             np.setState(stepsRejected ? IPS_ALERT : IPS_OK);
             np.apply();
             if (std::strcmp(atcl::kSetupGroups[g].property, "ATCS_REFRACTION_SET") == 0)
+            {
                 adoptRefractionBaseline();
+                /* A successful Set is a manual entry. Auto (Weather) switches to Manual. */
+                if (refractionFromWeather())
+                {
+                    RefractionSourceSP[0].setState(ISS_ON);
+                    RefractionSourceSP[1].setState(ISS_OFF);
+                    RefractionSourceSP.setState(IPS_OK);
+                    RefractionSourceSP.apply();
+                    LOG_INFO("Refraction source switched to manual.");
+                }
+            }
             if (!stepsChanged)
                 LOGF_INFO("%s saved on the controller.", atcl::kSetupGroups[g].label);
             return true;

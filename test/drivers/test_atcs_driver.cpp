@@ -1296,6 +1296,15 @@ void setRefractionSource(ATCSUnderTest &driver, bool automatic)
     driver.ISNewSwitch(driver.getDeviceName(), "ATCS_REFRACTION_SOURCE", states, names, 2);
 }
 
+void setRefraction(ATCSUnderTest &driver, double pressureMb, double temperatureC)
+{
+    double values[2] = {pressureMb, temperatureC};
+    char pressure[] = "PRESSURE";
+    char temperature[] = "TEMPERATURE";
+    char *names[2] = {pressure, temperature};
+    driver.ISNewNumber(driver.getDeviceName(), "ATCS_REFRACTION_SET", values, names, 2);
+}
+
 void setWeatherPressure(ATCSUnderTest &driver, bool seaLevel)
 {
     ISState states[2] = {seaLevel ? ISS_OFF : ISS_ON, seaLevel ? ISS_ON : ISS_OFF};
@@ -1632,6 +1641,110 @@ TEST(ATCSDriverTest, weatherSeaLevelPressureUsesSiteElevation)
     EXPECT_EQ(wrote[1].param, atcl::formatRefractionPressure(station));
     EXPECT_EQ(wrote[1].param, "0800.30mb");
     EXPECT_NEAR(publishedNumber(driver, "ATCS_REFRACTION_SET", "PRESSURE"), station, 1e-6);
+}
+
+// Set on ATCS_REFRACTION_SET while Auto (Weather) is selected writes the typed
+// pressure and temperature and switches the source to Manual. Later station
+// samples stay cached. Selecting Auto (Weather) once sends that cached reading.
+TEST(ATCSDriverTest, refractionSetWhileAutoSwitchesToManual)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    setWeatherStation(driver, "WeatherFlow");
+    setRefractionSource(driver, true);
+    ASSERT_EQ(driver.getSwitch("ATCS_REFRACTION_SOURCE").findOnSwitchIndex(), 1);
+    ASSERT_TRUE(deliverSnoop(driver,
+                             "<setNumberVector device='WeatherFlow' name='WEATHER_PARAMETERS' state='Ok'>"
+                             "<oneNumber name='WEATHER_TEMPERATURE'>12.4</oneNumber>"
+                             "<oneNumber name='WEATHER_PRESSURE'>902.90</oneNumber>"
+                             "</setNumberVector>"));
+    mount.clear();
+
+    setRefraction(driver, 1013.25, 5.0);
+    const std::vector<AtclCommand> manual = matching(mount.commands(), {"PSrt", "PSrp"});
+    ASSERT_EQ(manual.size(), 2u) << describe(mount.commands());
+    EXPECT_EQ(manual[0].mnemonic, "PSrp");
+    EXPECT_EQ(manual[0].param, "1013.25mb");
+    EXPECT_EQ(manual[1].mnemonic, "PSrt");
+    EXPECT_EQ(manual[1].param, "+05.0degC");
+    const auto source = driver.getSwitch("ATCS_REFRACTION_SOURCE");
+    EXPECT_EQ(source.findOnSwitchIndex(), 0);
+    EXPECT_EQ(source[0].getState(), ISS_ON);
+    EXPECT_EQ(source[1].getState(), ISS_OFF);
+    EXPECT_EQ(source.getState(), IPS_OK);
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_REFRACTION_SET", "TEMPERATURE"), 5.0);
+    EXPECT_NEAR(publishedNumber(driver, "ATCS_REFRACTION_SET", "PRESSURE"), 1013.25, 1e-9);
+
+    mount.clear();
+    ASSERT_TRUE(deliverSnoop(driver,
+                             "<setNumberVector device='WeatherFlow' name='WEATHER_PARAMETERS' state='Ok'>"
+                             "<oneNumber name='WEATHER_TEMPERATURE'>21.5</oneNumber>"
+                             "<oneNumber name='WEATHER_PRESSURE'>980.00</oneNumber>"
+                             "</setNumberVector>"));
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSrt"), 0) << describe(mount.commands());
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSrp"), 0) << describe(mount.commands());
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_REFRACTION_SET", "TEMPERATURE"), 5.0);
+    EXPECT_NEAR(publishedNumber(driver, "ATCS_REFRACTION_SET", "PRESSURE"), 1013.25, 1e-9);
+    EXPECT_EQ(driver.getSwitch("ATCS_REFRACTION_SOURCE").findOnSwitchIndex(), 0);
+
+    mount.clear();
+    setRefractionSource(driver, true);
+    EXPECT_EQ(driver.getSwitch("ATCS_REFRACTION_SOURCE").findOnSwitchIndex(), 1);
+    const std::vector<AtclCommand> restored = matching(mount.commands(), {"PSrt", "PSrp"});
+    ASSERT_EQ(restored.size(), 2u) << describe(mount.commands());
+    EXPECT_EQ(restored[0].mnemonic, "PSrt");
+    EXPECT_EQ(restored[0].param, "+21.5degC");
+    EXPECT_EQ(restored[1].mnemonic, "PSrp");
+    EXPECT_EQ(restored[1].param, "0980.00mb");
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_REFRACTION_SET", "TEMPERATURE"), 21.5);
+    EXPECT_NEAR(publishedNumber(driver, "ATCS_REFRACTION_SET", "PRESSURE"), 980.00, 1e-9);
+}
+
+// A refused or blocked ATCS_REFRACTION_SET write must leave Auto (Weather) selected.
+TEST(ATCSDriverTest, rejectedRefractionSetLeavesAutoSelected)
+{
+    FakeATCS refused;
+    ASSERT_FALSE(refused.port().empty());
+    ATCSUnderTest rejected;
+    ASSERT_TRUE(rejected.connectTo(refused.port()));
+    setWeatherStation(rejected, "WeatherFlow");
+    setRefractionSource(rejected, true);
+    ASSERT_TRUE(deliverSnoop(rejected,
+                             "<setNumberVector device='WeatherFlow' name='WEATHER_PARAMETERS' state='Ok'>"
+                             "<oneNumber name='WEATHER_TEMPERATURE'>12.4</oneNumber>"
+                             "<oneNumber name='WEATHER_PRESSURE'>902.90</oneNumber>"
+                             "</setNumberVector>"));
+    refused.rejectMnemonic("PSrt");
+    refused.clear();
+    setRefraction(rejected, 1013.25, 5.0);
+    EXPECT_EQ(rejected.getSwitch("ATCS_REFRACTION_SOURCE").findOnSwitchIndex(), 1);
+    EXPECT_EQ(rejected.getSwitch("ATCS_REFRACTION_SOURCE")[1].getState(), ISS_ON);
+    EXPECT_EQ(rejected.getNumber("ATCS_REFRACTION_SET").getState(), IPS_ALERT);
+    EXPECT_DOUBLE_EQ(publishedNumber(rejected, "ATCS_REFRACTION_SET", "TEMPERATURE"), 12.4);
+    EXPECT_NEAR(publishedNumber(rejected, "ATCS_REFRACTION_SET", "PRESSURE"), 902.90, 1e-9);
+
+    FakeATCS movingMount;
+    ASSERT_FALSE(movingMount.port().empty());
+    ATCSUnderTest moving;
+    ASSERT_TRUE(moving.connectTo(movingMount.port()));
+    setWeatherStation(moving, "WeatherFlow");
+    setRefractionSource(moving, true);
+    ASSERT_TRUE(deliverSnoop(moving,
+                             "<setNumberVector device='WeatherFlow' name='WEATHER_PARAMETERS' state='Ok'>"
+                             "<oneNumber name='WEATHER_TEMPERATURE'>12.4</oneNumber>"
+                             "<oneNumber name='WEATHER_PRESSURE'>902.90</oneNumber>"
+                             "</setNumberVector>"));
+    moving.TrackState = INDI::Telescope::SCOPE_SLEWING;
+    movingMount.clear();
+    setRefraction(moving, 1013.25, 5.0);
+    EXPECT_EQ(countMnemonic(movingMount.commands(), "PSrt"), 0) << describe(movingMount.commands());
+    EXPECT_EQ(countMnemonic(movingMount.commands(), "PSrp"), 0) << describe(movingMount.commands());
+    EXPECT_EQ(moving.getSwitch("ATCS_REFRACTION_SOURCE").findOnSwitchIndex(), 1);
+    EXPECT_EQ(moving.getSwitch("ATCS_REFRACTION_SOURCE")[1].getState(), ISS_ON);
+    EXPECT_DOUBLE_EQ(publishedNumber(moving, "ATCS_REFRACTION_SET", "TEMPERATURE"), 12.4);
+    EXPECT_NEAR(publishedNumber(moving, "ATCS_REFRACTION_SET", "PRESSURE"), 902.90, 1e-9);
 }
 
 // Pointing terms are the one writable copy of the 31 coefficients.
