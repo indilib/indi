@@ -93,8 +93,12 @@ TEST(WeatherSnoop, ParametersAndBarometerFallback)
     EXPECT_NEAR(pressureWins.pressureMb, 900.0, 1e-9);
 
     const auto busy = observe("Busy", {el("WEATHER_TEMPERATURE", 8.0), el("WEATHER_PRESSURE", 1000.0)});
-    EXPECT_TRUE(busy.temperature);
-    EXPECT_TRUE(busy.pressure);
+    EXPECT_FALSE(busy.temperature);
+    EXPECT_FALSE(busy.pressure);
+    EXPECT_STREQ(busy.messageReject, "busy");
+    const auto busyPush = atcl::selectWeatherPush(busy, armedGate());
+    EXPECT_FALSE(busyPush.temperature);
+    EXPECT_FALSE(busyPush.pressure);
 }
 
 TEST(WeatherSnoop, InitialSyncManualAndRejections)
@@ -195,8 +199,9 @@ TEST(WeatherSnoop, DeadbandAndRateLimit)
     EXPECT_NEAR(pressurePush.pressureMb, 903.90, 1e-6);
 }
 
-/* P_station = P_sealevel * (1 - 0.0065 * h / T) ^ 5.25588.
-   Expected values are that formula at ISA 288.15 K unless a temperature is named. */
+/* P_station = P_sealevel * (1 - 0.0065 * h / T0) ^ 5.25588.
+   T0 is the ISA 288.15 K sea-level temperature unless a site temperature is
+   named, in which case T0 = T_site + 0.0065 * h. */
 TEST(WeatherSnoop, SeaLevelToStationPressure)
 {
     double station = 0;
@@ -210,9 +215,10 @@ TEST(WeatherSnoop, SeaLevelToStationPressure)
     EXPECT_NEAR(station, 794.9520124674, 1e-6);
     const double isa2000 = station;
 
+    /* 0 °C at the site and 2000 m is T0 = 286.15 K, not the site temperature. */
     double atZeroC = 0;
     ASSERT_TRUE(atcl::stationPressureFromSeaLevel(1013.25, 2000.0, true, 0.0, atZeroC));
-    EXPECT_NEAR(atZeroC, 784.1711722627, 1e-6);
+    EXPECT_NEAR(atZeroC, 793.5732442666, 1e-6);
     EXPECT_GT(std::fabs(atZeroC - isa2000), 1.0);
 
     double fallback = 0;
@@ -232,7 +238,8 @@ TEST(WeatherSnoop, SeaLevelToStationPressure)
     EXPECT_TRUE(unchanged.pressure);
     EXPECT_DOUBLE_EQ(unchanged.pressureMb, 1013.25);
 
-    /* 1600 hPa is outside 100–1500 until the elevation conversion. 15 °C is ISA 288.15 K. */
+    /* 1600 hPa is outside 100–1500 until the elevation conversion.
+       15 °C at the site and 2000 m is T0 = 301.15 K. */
     const auto high = observe("Ok", {el("WEATHER_TEMPERATURE", 15.0), el("WEATHER_PRESSURE", 1600.0)});
     EXPECT_FALSE(high.pressure);
     EXPECT_STREQ(high.pressureReject, "out-of-range");
@@ -240,7 +247,7 @@ TEST(WeatherSnoop, SeaLevelToStationPressure)
     const auto converted = atcl::seaLevelToStationPressure(high, 2000.0);
     EXPECT_TRUE(converted.pressure);
     EXPECT_EQ(converted.pressureReject, nullptr);
-    EXPECT_NEAR(converted.pressureMb, 1255.2906192429, 1e-6);
+    EXPECT_NEAR(converted.pressureMb, 1268.8053992336, 1e-6);
 
     const auto low = observe("Ok", {el("WEATHER_TEMPERATURE", 15.0), el("WEATHER_PRESSURE", 50.0)});
     const auto stillLow = atcl::seaLevelToStationPressure(low, 2000.0);

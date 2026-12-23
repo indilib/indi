@@ -1329,6 +1329,94 @@ TEST(ATCSDriverTest, weatherDefinitionDoesNotSendZeroCelsius)
     EXPECT_EQ(wrote[1].param, "0902.90mb");
 }
 
+// A Busy setNumberVector can still be all zeros. It must not send 0 °C or
+// start the 5-minute hold that would hide the Ok reading which follows.
+TEST(ATCSDriverTest, weatherBusyZeroDoesNotHideTheReading)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    setWeatherStation(driver, "WeatherFlow");
+    setRefractionSource(driver, true);
+    mount.clear();
+
+    ASSERT_TRUE(deliverSnoop(driver,
+                             "<setNumberVector device='WeatherFlow' name='WEATHER_PARAMETERS' state='Busy'>"
+                             "<oneNumber name='WEATHER_TEMPERATURE'>0</oneNumber>"
+                             "<oneNumber name='WEATHER_PRESSURE'>0</oneNumber>"
+                             "</setNumberVector>"));
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSrt"), 0) << describe(mount.commands());
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSrp"), 0) << describe(mount.commands());
+
+    ASSERT_TRUE(deliverSnoop(driver,
+                             "<setNumberVector device='WeatherFlow' name='WEATHER_PARAMETERS' state='Ok'>"
+                             "<oneNumber name='WEATHER_TEMPERATURE'>18.0</oneNumber>"
+                             "<oneNumber name='WEATHER_PRESSURE'>902.9</oneNumber>"
+                             "</setNumberVector>"));
+    const std::vector<AtclCommand> wrote = matching(mount.commands(), {"PSrt", "PSrp"});
+    ASSERT_EQ(wrote.size(), 2u) << describe(mount.commands());
+    EXPECT_EQ(wrote[0].mnemonic, "PSrt");
+    EXPECT_EQ(wrote[0].param, "+18.0degC");
+    EXPECT_EQ(wrote[1].mnemonic, "PSrp");
+    EXPECT_EQ(wrote[1].param, "0902.90mb");
+}
+
+// Disconnecting the weather driver deletes its properties. The cached sample
+// must not be written when Auto is selected afterwards.
+TEST(ATCSDriverTest, weatherDeleteDoesNotSendStaleReading)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    setWeatherStation(driver, "WeatherFlow");
+    mount.clear();
+
+    const char *sample =
+        "<setNumberVector device='WeatherFlow' name='WEATHER_PARAMETERS' state='Ok'>"
+        "<oneNumber name='WEATHER_TEMPERATURE'>18.0</oneNumber>"
+        "<oneNumber name='WEATHER_PRESSURE'>902.9</oneNumber>"
+        "</setNumberVector>";
+    ASSERT_TRUE(deliverSnoop(driver, sample));
+    ASSERT_TRUE(deliverSnoop(driver, "<delProperty device='WeatherFlow' name='WEATHER_PARAMETERS'/>"));
+    setRefractionSource(driver, true);
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSrt"), 0) << describe(mount.commands());
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSrp"), 0) << describe(mount.commands());
+
+    ASSERT_TRUE(deliverSnoop(driver, sample));
+    const std::vector<AtclCommand> wrote = matching(mount.commands(), {"PSrt", "PSrp"});
+    ASSERT_EQ(wrote.size(), 2u) << describe(mount.commands());
+    EXPECT_EQ(wrote[0].param, "+18.0degC");
+    EXPECT_EQ(wrote[1].param, "0902.90mb");
+
+    FakeATCS allMount;
+    ASSERT_FALSE(allMount.port().empty());
+    ATCSUnderTest allDriver;
+    ASSERT_TRUE(allDriver.connectTo(allMount.port()));
+    setWeatherStation(allDriver, "WeatherFlow");
+    allMount.clear();
+    ASSERT_TRUE(deliverSnoop(allDriver, sample));
+    ASSERT_TRUE(deliverSnoop(allDriver, "<delProperty device='WeatherFlow'/>"));
+    setRefractionSource(allDriver, true);
+    EXPECT_EQ(countMnemonic(allMount.commands(), "PSrt"), 0) << describe(allMount.commands());
+    EXPECT_EQ(countMnemonic(allMount.commands(), "PSrp"), 0) << describe(allMount.commands());
+
+    FakeATCS keptMount;
+    ASSERT_FALSE(keptMount.port().empty());
+    ATCSUnderTest kept;
+    ASSERT_TRUE(kept.connectTo(keptMount.port()));
+    setWeatherStation(kept, "WeatherFlow");
+    keptMount.clear();
+    ASSERT_TRUE(deliverSnoop(kept, sample));
+    ASSERT_TRUE(deliverSnoop(kept, "<delProperty device='WeatherFlow' name='WEATHER_STATUS'/>"));
+    setRefractionSource(kept, true);
+    const std::vector<AtclCommand> keptWrote = matching(keptMount.commands(), {"PSrt", "PSrp"});
+    ASSERT_EQ(keptWrote.size(), 2u) << describe(keptMount.commands());
+    EXPECT_EQ(keptWrote[0].param, "+18.0degC");
+    EXPECT_EQ(keptWrote[1].param, "0902.90mb");
+}
+
 // The last sent sample survives in the driver. A new controller after reconnect
 // must receive that same reading again, not wait for the deadband.
 TEST(ATCSDriverTest, weatherRefractionResendsAfterReconnect)
@@ -1376,7 +1464,7 @@ TEST(ATCSDriverTest, weatherRefractionResendsAfterReconnect)
 }
 
 // Sea-level pressure is converted with LocationNP elevation before PSrp.
-// 1013.25 hPa at 2000 m and 10 °C is 791.47 mb on the wire.
+// 1013.25 hPa at 2000 m and a 10 °C site temperature (T0 = 296.15 K) is 800.30 mb.
 TEST(ATCSDriverTest, weatherSeaLevelPressureUsesSiteElevation)
 {
     FakeATCS mount;
@@ -1403,7 +1491,7 @@ TEST(ATCSDriverTest, weatherSeaLevelPressureUsesSiteElevation)
     ASSERT_TRUE(atcl::stationPressureFromSeaLevel(1013.25, publishedNumber(driver, "GEOGRAPHIC_COORD", "ELEV"), true,
                 10.0, station));
     EXPECT_EQ(wrote[1].param, atcl::formatRefractionPressure(station));
-    EXPECT_EQ(wrote[1].param, "0791.47mb");
+    EXPECT_EQ(wrote[1].param, "0800.30mb");
     EXPECT_NEAR(publishedNumber(driver, "ATCS_REFRACTION_SET", "PRESSURE"), station, 1e-6);
 }
 

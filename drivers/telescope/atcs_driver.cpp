@@ -4751,6 +4751,8 @@ bool ATCS::ISSnoopDevice(XMLEle *root)
         const char *tag = tagXMLEle(root);
         if (tag != nullptr && std::strcmp(tag, "setNumberVector") == 0)
             ingestWeather(root);
+        else if (tag != nullptr && std::strcmp(tag, "delProperty") == 0)
+            clearDeletedWeather(root);
     }
     /* These two properties are the GPS snoops. Ignore them so an external GPS
        cannot replace the controller clock or site. Dome park still reaches the base. */
@@ -4900,6 +4902,28 @@ const char *ATCS::refractionSetter(const char *element) const
             return field.setMnem;
     }
     return nullptr;
+}
+
+void ATCS::clearDeletedWeather(XMLEle *root)
+{
+    if (root == nullptr)
+        return;
+    const char *device = findXMLAttValu(root, "device");
+    const char *want = weatherDeviceName();
+    if (want == nullptr || want[0] == '\0' || device == nullptr || device[0] == '\0' || std::strcmp(device, want) != 0)
+        return;
+    /* No name attribute deletes every property of that device. A named
+       delProperty deletes only that property. Either one drops the sample,
+       so selecting Auto afterwards cannot send the station's last reading. */
+    XMLAtt *nameAtt = findXMLAtt(root, "name");
+    if (nameAtt != nullptr)
+    {
+        const char *name = valuXMLAtt(nameAtt);
+        if (name == nullptr || std::strcmp(name, "WEATHER_PARAMETERS") != 0)
+            return;
+    }
+    weatherObs_ = {};
+    weatherNoted_ = nullptr;
 }
 
 void ATCS::ingestWeather(XMLEle *root)

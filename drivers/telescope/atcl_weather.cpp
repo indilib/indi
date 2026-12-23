@@ -65,12 +65,16 @@ WeatherObservation readWeatherMessage(const WeatherMessage &message)
         obs.messageReject = "alert";
         return obs;
     }
-    if (state[0] == '\0' || isState(state, "Idle"))
+    /* Busy is not a reading. OpenWeatherMap, AAG Solo, and Weather Watcher
+       publish WEATHER_PARAMETERS as Busy with every element still 0 before the
+       first real sample. Accepting that 0 °C would start the hold and hide the
+       Ok update that follows. */
+    if (state[0] == '\0' || isState(state, "Idle") || isState(state, "Busy"))
     {
-        obs.messageReject = "idle";
+        obs.messageReject = isState(state, "Busy") ? "busy" : "idle";
         return obs;
     }
-    if (!isState(state, "Ok") && !isState(state, "Busy"))
+    if (!isState(state, "Ok"))
     {
         obs.messageReject = "state";
         return obs;
@@ -131,13 +135,19 @@ bool stationPressureFromSeaLevel(double seaLevelMb, double elevationM, bool temp
 {
     if (!std::isfinite(seaLevelMb) || !std::isfinite(elevationM))
         return false;
-    /* ISA sea-level temperature. A missing or unusable sample uses this. */
+    /* ISA sea-level temperature. A missing or unusable sample uses this.
+       A usable sample is the temperature at the site. The formula wants the
+       sea-level temperature: T0 = T_site + 0.0065 K/m * elevation. */
     double kelvin = 288.15;
     if (temperatureValid && std::isfinite(temperatureC))
     {
-        const double candidate = temperatureC + 273.15;
-        if (candidate > 0.0)
-            kelvin = candidate;
+        const double siteKelvin = temperatureC + 273.15;
+        if (siteKelvin > 0.0)
+        {
+            const double seaLevelKelvin = siteKelvin + (0.0065 * elevationM);
+            if (seaLevelKelvin > 0.0)
+                kelvin = seaLevelKelvin;
+        }
     }
     const double base = 1.0 - (0.0065 * elevationM) / kelvin;
     if (!(base > 0.0))

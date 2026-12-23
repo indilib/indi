@@ -178,6 +178,7 @@ class ATCS : public INDI::Telescope
         bool seaLevelPressure() const;
         void resetWeatherTracking();
         void ingestWeather(XMLEle *root);
+        void clearDeletedWeather(XMLEle *root);
         void pushWeather();
         void noteWeatherReject(const atcl::WeatherObservation &obs);
         void publishRefractionUpdate(bool pressure, double mb, bool temperature, double celsius);

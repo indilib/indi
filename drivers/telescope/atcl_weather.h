@@ -53,9 +53,11 @@ struct WeatherMessage
     int count = 0;
 };
 
-/* messageReject is set for Alert, Idle, an unknown state, or a vector with
-   neither temperature nor pressure. A channel reject is set when that element
-   was present and unusable. A usable channel stays available beside a rejected one. */
+/* messageReject is set for Alert, Busy, Idle, an unknown state, or a vector
+   with neither temperature nor pressure. A channel reject is set when that
+   element was present and unusable. A usable channel stays available beside a
+   rejected one. Busy is rejected: a weather driver may publish zeros in that
+   state before it has a reading. */
 struct WeatherObservation
 {
     bool temperature = false;
@@ -72,10 +74,12 @@ struct WeatherObservation
 WeatherObservation readWeatherMessage(const WeatherMessage &message);
 
 /* International barometric formula, troposphere lapse 0.0065 K/m:
-   P_station = P_sealevel * (1 - 0.0065 * elevation_m / T_kelvin) ^ 5.25588.
-   temperatureC (T_kelvin = temperatureC + 273.15) is used when temperatureValid
-   and that kelvin is positive. Otherwise T_kelvin is the ISA 288.15 K.
-   Returns false when an input is not finite or the base is not positive. */
+   P_station = P_sealevel * (1 - 0.0065 * elevation_m / T0_kelvin) ^ 5.25588.
+   T0 is the sea-level temperature. When temperatureValid and the site
+   temperature in kelvin is positive, T0_kelvin = T_site + 0.0065 * elevation_m,
+   and that value is used when it is positive. Otherwise T0_kelvin is the ISA
+   sea-level temperature, 288.15 K. Returns false when an input is not finite
+   or the base is not positive. */
 bool stationPressureFromSeaLevel(double seaLevelMb, double elevationM, bool temperatureValid, double temperatureC,
                                  double &stationMb);
 
