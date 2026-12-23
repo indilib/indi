@@ -311,7 +311,7 @@ INDI uses [Artistic Style](http://astyle.sourceforge.net) to format all the C++ 
 --max-code-length=124
 ```
 
-Some IDEs (e.g. QtCreator) support automatic formatting for the code everytime you save the file to disk.
+Some IDEs (e.g. QtCreator) support automatic formatting for the code every time you save the file to disk.
 
 Every pull request is checked against these rules, for the functions it changes in `.c`, `.cpp`, `.cxx` and `.h` files (bundled third-party libraries are not checked). Different astyle versions format some constructs differently, so the check uses the version pinned in [.astyle-version](.astyle-version). You can run the same check before you submit:
 
