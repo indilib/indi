@@ -149,6 +149,10 @@ double toIndiLongitude(double eastSignedDegrees);
 /* Guide / view velocity. */
 std::string formatVelocity(double arcsecPerSec);
 
+/* PSrt sDD.DdegC and PSrp DDDD.DDmb. hPa and mbar are the same unit. */
+std::string formatRefractionTemperature(double celsius);
+std::string formatRefractionPressure(double millibars);
+
 /* Characters '!', ';' and '*' are illegal in ATCL user strings (DOC-11 §2.11.6). */
 std::string sanitizeUserString(std::string_view text, std::size_t maxLen);
 
