@@ -234,7 +234,8 @@ class PowerInterface
         virtual bool SetAutoDewEnabled(size_t port, bool enabled);
 
         /**
-         * @brief CyclePower Cycle power to all ports
+         * @brief CyclePower Cycle power (off then on) to all power ports that are on. Ports that are off must stay off.
+         * The default implementation uses the port states in PowerChannelsSP and SetPowerPort().
          * @return True if successful, false otherwise
          */
         virtual bool CyclePower();

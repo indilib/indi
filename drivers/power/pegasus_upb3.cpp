@@ -26,6 +26,7 @@
 #include "indicom.h"
 #include "connectionplugins/connectionserial.h"
 
+#include <cstdlib>
 #include <memory>
 #include <regex>
 #include <termios.h>
@@ -46,7 +47,7 @@ PegasusUPB3::PegasusUPB3() : INDI::DefaultDevice(),
     INDI::PowerInterface(this),
     INDI::OutputInterface(this)
 {
-    setVersion(1, 0);
+    setVersion(1, 1);
 
     lastSensorData.reserve(25);
     lastPowerData.reserve(5);
@@ -633,29 +634,72 @@ bool PegasusUPB3::SetAutoDewEnabled(size_t port, bool enabled)
     return setAutoDewEnabled(port + 1, enabled);
 }
 
+bool PegasusUPB3::getPowerLevels(std::array<uint8_t, 6> &levels)
+{
+    char res[PEGASUS_LEN] = {0};
+    if (!sendCommand("PA", res))
+        return false;
+
+    // PA:P1:P2:P3:P4:P5:P6:D1:D2:D3:Buck:Boost:Relay, power ports as PWM duty cycle (0-100 %)
+    const std::vector<std::string> result = split(res, ":");
+    if (result.size() < 13 || result[0] != "PA")
+        return false;
+
+    for (size_t i = 0; i < levels.size(); i++)
+    {
+        const std::string &field = result[i + 1];
+        char *end = nullptr;
+        const long level = strtol(field.c_str(), &end, 10);
+        if (field.empty() || *end != '\0' || level < 0 || level > 100)
+            return false;
+        levels[i] = static_cast<uint8_t>(level);
+    }
+    return true;
+}
+
 bool PegasusUPB3::CyclePower()
 {
-    // Turn all power ports off then on
-    char cmd[PEGASUS_LEN] = {0}, res[PEGASUS_LEN] = {0};
-
-    // Turn all off
-    for (int i = 1; i <= 6; i++)
+    // Ask the device rather than using the last poll: only ports that are on now may be switched on again, and each
+    // one at the power level it has now.
+    std::array<uint8_t, 6> levels {};
+    if (!getPowerLevels(levels))
     {
-        snprintf(cmd, PEGASUS_LEN, "P%d:0", i);
-        sendCommand(cmd, res);
+        LOG_ERROR("Cannot read the state of the power ports. Power is not cycled.");
+        return false;
+    }
+
+    if (levels == std::array<uint8_t, 6> {})
+    {
+        LOG_INFO("All power ports are off. There is nothing to cycle.");
+        return true;
+    }
+
+    bool success = true;
+
+    // Turn off the ports that are on
+    for (size_t i = 0; i < levels.size(); i++)
+    {
+        if (levels[i] > 0 && !setPowerEnabled(i + 1, 0))
+        {
+            LOGF_ERROR("Failed to switch off power port %zu.", i + 1);
+            success = false;
+        }
     }
 
     // Short delay
     usleep(100000); // 100ms
 
-    // Turn all on
-    for (int i = 1; i <= 6; i++)
+    // Restore them, also a port that failed to switch off: it may be off although its reply was lost.
+    for (size_t i = 0; i < levels.size(); i++)
     {
-        snprintf(cmd, PEGASUS_LEN, "P%d:100", i);
-        sendCommand(cmd, res);
+        if (levels[i] > 0 && !setPowerEnabled(i + 1, levels[i]))
+        {
+            LOGF_ERROR("Failed to switch power port %zu back on.", i + 1);
+            success = false;
+        }
     }
 
-    return true;
+    return success;
 }
 
 bool PegasusUPB3::SetUSBPort(size_t port, bool enabled)

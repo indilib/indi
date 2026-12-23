@@ -273,6 +273,19 @@ TARGET_LINK_LIBRARIES(test_pegasus_upb
 )
 ADD_TEST(test_pegasus_upb test_pegasus_upb)
 
+# Pegasus Ultimate Powerbox v3 against a fake UPBv3 on a pseudo terminal (openpty).
+ADD_EXECUTABLE(test_pegasus_upb3
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/power/pegasus_upb3.cpp"
+    test_pegasus_upb3.cpp
+)
+TARGET_LINK_LIBRARIES(test_pegasus_upb3
+    indidriver
+    util
+    ${GTEST_BOTH_LIBRARIES}
+    ${CMAKE_THREAD_LIBS_INIT}
+)
+ADD_TEST(test_pegasus_upb3 test_pegasus_upb3)
+
 ADD_EXECUTABLE(test_alpaca_telescope
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/indi_alpaca_telescope.cpp"
     test_alpaca_telescope.cpp

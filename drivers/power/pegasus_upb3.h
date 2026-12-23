@@ -29,6 +29,7 @@
 #include "indiweatherinterface.h"
 #include "indipowerinterface.h"
 #include "indioutputinterface.h"
+#include <array>
 #include <stdint.h>
 
 namespace Connection
@@ -107,6 +108,8 @@ class PegasusUPB3 : public INDI::DefaultDevice,
 
         // Power
         bool setPowerEnabled(uint8_t port, uint8_t value);
+        // Reads the PWM duty cycle (0-100 %) of the power ports from the device. False if the reply is not valid.
+        bool getPowerLevels(std::array<uint8_t, 6> &levels);
         bool setPowerLEDEnabled(bool enabled);
         bool setPowerOnBoot();
         bool getPowerOnBoot();

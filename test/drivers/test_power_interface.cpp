@@ -1,11 +1,14 @@
 /*
-    Tests for the LED switch (LED_CONTROL) handled by INDI::PowerInterface.
+    Tests for the LED switch (LED_CONTROL) and Cycle Power (POWER_CYCLE) handled by INDI::PowerInterface.
 
     LED_CONTROL is a one-of-many switch with INDI_ENABLED ("On") and INDI_DISABLED ("Off"). Clients such as Ekos send
     the whole vector, e.g. {INDI_ENABLED: Off, INDI_DISABLED: On}, while indi_setprop usually sends only the element that
     is On. The interface must switch the LEDs by the element that is On, not by the first element name it receives.
 
-    The mock power box below plays the driver: it records every SetLEDEnabled() request the interface makes.
+    POWER_CYCLE switches the power ports that are on off and on again. Ports that are off must stay off.
+
+    The mock power box below plays the driver: it records every SetLEDEnabled() and SetPowerPort() request the interface
+    makes.
 
     SPDX-License-Identifier: LGPL-2.1-or-later
 */
@@ -42,8 +45,8 @@ class MockPowerBox : public INDI::DefaultDevice, public INDI::PowerInterface
         bool initProperties() override
         {
             INDI::DefaultDevice::initProperties();
-            SetCapability(POWER_HAS_LED_TOGGLE);
-            INDI::PowerInterface::initProperties("Power");
+            SetCapability(POWER_HAS_LED_TOGGLE | POWER_HAS_DC_OUT | POWER_HAS_POWER_CYCLE);
+            INDI::PowerInterface::initProperties("Power", 4);
             return true;
         }
 
@@ -96,13 +99,43 @@ class MockPowerBox : public INDI::DefaultDevice, public INDI::PowerInterface
             ISNewSwitch(DEVICE_NAME, "LED_CONTROL", states.data(), names.data(), static_cast<int>(elements.size()));
         }
 
+        // SetPowerPort() requests, in order.
+        std::vector<std::pair<size_t, bool>> portCalls;
+
+        // The "hardware" refuses this request.
+        std::pair<size_t, bool> failingPortCall {99, false};
+
+        void setPowerPorts(const std::vector<ISState> &states)
+        {
+            ASSERT_EQ(states.size(), PowerChannelsSP.size());
+            for (size_t i = 0; i < states.size(); i++)
+                PowerChannelsSP[i].setState(states[i]);
+        }
+
+        // Client request to cycle the power. Returns the resulting property state.
+        IPState cyclePower()
+        {
+            ISState states[1] = {ISS_ON};
+            char *names[1] = {const_cast<char *>("POWER_CYCLE_Toggle")};
+            ISNewSwitch(DEVICE_NAME, "POWER_CYCLE", states, names, 1);
+            return PowerCycleAllSP.getState();
+        }
+
     protected:
         bool SetLEDEnabled(bool enabled) override
         {
             ledCalls.push_back(enabled);
             return ledResult;
         }
+
+        bool SetPowerPort(size_t port, bool enabled) override
+        {
+            portCalls.push_back({port, enabled});
+            return portCalls.back() != failingPortCall;
+        }
 };
+
+using PortCalls = std::vector<std::pair<size_t, bool>>;
 
 class PowerInterfaceLEDTest : public ::testing::Test
 {
@@ -121,6 +154,8 @@ class PowerInterfaceLEDTest : public ::testing::Test
 
         MockPowerBox box;
 };
+
+using PowerInterfaceCycleTest = PowerInterfaceLEDTest;
 
 }
 
@@ -192,6 +227,29 @@ TEST_F(PowerInterfaceLEDTest, deviceFailureKeepsState)
     box.sendLED({{"INDI_ENABLED", ISS_OFF}, {"INDI_DISABLED", ISS_ON}});
     EXPECT_EQ(box.ledCalls, (std::vector<bool> {false}));
     expectLEDProperty(true, IPS_ALERT);
+}
+
+TEST_F(PowerInterfaceCycleTest, onlyPortsThatAreOnAreCycled)
+{
+    box.setPowerPorts({ISS_ON, ISS_OFF, ISS_ON, ISS_OFF});
+    EXPECT_EQ(box.cyclePower(), IPS_OK);
+    EXPECT_EQ(box.portCalls, (PortCalls {{0, false}, {2, false}, {0, true}, {2, true}}));
+}
+
+TEST_F(PowerInterfaceCycleTest, allPortsOffSendsNothing)
+{
+    box.setPowerPorts({ISS_OFF, ISS_OFF, ISS_OFF, ISS_OFF});
+    EXPECT_EQ(box.cyclePower(), IPS_OK);
+    EXPECT_TRUE(box.portCalls.empty());
+}
+
+// A failure is reported, and the other ports are still switched on again.
+TEST_F(PowerInterfaceCycleTest, failureIsReportedAndOtherPortsAreRestored)
+{
+    box.setPowerPorts({ISS_ON, ISS_ON, ISS_OFF, ISS_OFF});
+    box.failingPortCall = {0, true};
+    EXPECT_EQ(box.cyclePower(), IPS_ALERT);
+    EXPECT_EQ(box.portCalls, (PortCalls {{0, false}, {1, false}, {0, true}, {1, true}}));
 }
 
 int main(int argc, char **argv)
