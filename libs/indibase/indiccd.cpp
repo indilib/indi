@@ -33,6 +33,7 @@
 #include "indicom.h"
 #include "locale_compat.h"
 #include "indiutility.h"
+#include "sharedblob.h"
 
 #ifdef HAVE_XISF
 #include <libxisf.h>
@@ -2627,8 +2628,25 @@ bool CCD::ExposureCompletePrivate(CCDChip * targetChip)
             if (!strcmp(targetChip->getImageExtension(), "fits"))
                 targetChip->setImageExtension("bin");
             std::unique_lock<std::mutex> guard(ccdBufferLock);
-            bool rc = uploadFile(targetChip, targetChip->getFrameBuffer(), targetChip->getFrameBufferSize(), sendImage,
-                                 saveImage);
+            // The frame buffer is a shared blob that the driver reuses for the next
+            // exposure. Sending it to indiserver seals it (IDSharedBlobGetFd remaps it
+            // read-only), so the next frame written into it by the camera SDK crashes
+            // the driver with SIGSEGV. Send a copy instead, as the FITS path does with
+            // its own memory block.
+            void *imageData = targetChip->getFrameBuffer();
+            void *copy = nullptr;
+            if (sendImage && !targetChip->SendCompressed)
+            {
+                copy = IDSharedBlobAlloc(targetChip->getFrameBufferSize());
+                if (copy)
+                {
+                    memcpy(copy, imageData, targetChip->getFrameBufferSize());
+                    imageData = copy;
+                }
+            }
+            bool rc = uploadFile(targetChip, imageData, targetChip->getFrameBufferSize(), sendImage, saveImage);
+            if (copy)
+                IDSharedBlobFree(copy);
             guard.unlock();
 
             if (rc == false)
