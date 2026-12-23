@@ -173,6 +173,19 @@ bool parsePasscode(const std::string &text, uint32_t &out)
     }
 }
 
+/* Harmonic frequencies (Px1f, Py2f, ...) are kept to 0.01. Every other pointing
+   term is kept to 0.1. Zero means the field is not one of those terms. */
+int pointingTermDecimals(const atcl::SetupField &field)
+{
+    if (std::strcmp(field.property, "ATCS_POINTING_TERMS") != 0 || field.kind != atcl::SetupKind::Number)
+        return 0;
+    const char *mnem = field.getMnem;
+    if (mnem != nullptr && mnem[0] == 'P' && mnem[1] != '\0' && mnem[1] != 'G' && mnem[2] != '\0' && mnem[3] == 'f'
+            && mnem[4] == '\0')
+        return 2;
+    return 1;
+}
+
 } // namespace
 
 ATCS::ATCS()
@@ -632,9 +645,23 @@ bool ATCS::updateProperties()
             for (int i = 0; i < spec.count; ++i)
             {
                 const atcl::SetupField &field = atcl::kSetupFields[spec.begin + i];
-                /* %g prints large counts such as steps/rev as 7.56e+03. Integers are whole numbers. */
+                /* %g prints large counts such as steps/rev as 7.56e+03. Integers are whole numbers.
+                   Pointing terms use the controller's step: 0.1, or 0.01 for a harmonic frequency. */
                 const char *fmt = field.kind == atcl::SetupKind::Integer ? "%.0f" : "%g";
-                np[i].fill(field.element, field.label, fmt, field.minv, field.maxv, 0, setupValue_[spec.begin + i]);
+                double step = 0;
+                const int decimals = pointingTermDecimals(field);
+                if (decimals == 1)
+                {
+                    fmt = "%.1f";
+                    step = 0.1;
+                }
+                else if (decimals == 2)
+                {
+                    fmt = "%.2f";
+                    step = 0.01;
+                }
+                np[i].fill(field.element, field.label, fmt, field.minv, field.maxv, step,
+                           setupValue_[spec.begin + i]);
             }
             np.fill(dev, spec.property, spec.label, spec.tab, IP_RW, 60, IPS_IDLE);
             defineProperty(np);
@@ -642,19 +669,6 @@ bool ATCS::updateProperties()
             {
                 defineProperty(DriftTrimNP);
                 defineProperty(DriftNoteTP);
-            }
-            /* Remote clients write this name. It is the same 31 terms. */
-            if (std::strcmp(spec.property, "ATCS_POINTING_TERMS") == 0)
-            {
-                for (int i = 0; i < spec.count; ++i)
-                {
-                    const atcl::SetupField &field = atcl::kSetupFields[spec.begin + i];
-                    const char *fmt = field.kind == atcl::SetupKind::Integer ? "%.0f" : "%g";
-                    PointingCurrentNP[i].fill(field.element, field.label, fmt, field.minv, field.maxv, 0,
-                                              setupValue_[spec.begin + i]);
-                }
-                PointingCurrentNP.fill(dev, "ATCS_PM_CURRENT", "Current Coefficients", spec.tab, IP_RW, 60, IPS_IDLE);
-                defineProperty(PointingCurrentNP);
             }
         }
         for (int c = 0; c < atcl::kChoiceCount; ++c)
@@ -779,7 +793,6 @@ bool ATCS::updateProperties()
         deleteProperty(RefractionNP);
         for (int g = 0; g < atcl::kSetupGroupCount; ++g)
             deleteProperty(setupProperty(g));
-        deleteProperty(PointingCurrentNP);
         for (int c = 0; c < atcl::kChoiceCount; ++c)
             deleteProperty(choiceProperty(c));
         deleteProperty(SetupArmSP);
@@ -1347,8 +1360,16 @@ std::string formatSetupValue(const atcl::SetupField &field, double value)
             std::snprintf(buf, sizeof(buf), "%.4fdeg/sec2", value / 3600.0);
             return buf;
         case atcl::SetupKind::Number:
-            std::snprintf(buf, sizeof(buf), "%.4g", value);
+        {
+            /* %.4g keeps four significant digits, so 1234.56 becomes 1235 and 9999.6
+               becomes 1e+04. Pointing terms are fixed point at the catalog step. */
+            const int decimals = pointingTermDecimals(field);
+            if (decimals > 0)
+                std::snprintf(buf, sizeof(buf), "%.*f", decimals, value);
+            else
+                std::snprintf(buf, sizeof(buf), "%.4g", value);
             return buf;
+        }
     }
     return {};
 }
@@ -1482,62 +1503,53 @@ bool ATCS::applySetupGroup(int group, const double previous[])
     return true;
 }
 
-void ATCS::readPointingTerms()
+bool ATCS::readPointingTerms()
 {
     const int group = pointingTermsGroup();
     if (group < 0)
-        return;
+        return false;
     const atcl::SetupGroup &spec = atcl::kSetupGroups[group];
+    bool ok = true;
     for (int i = 0; i < spec.count; ++i)
     {
         const int index = spec.begin + i;
         std::string text;
         if (!readText(atcl::kSetupFields[index].getMnem, text))
+        {
+            LOGF_ERROR("Pointing term %s could not be read back.", atcl::kSetupFields[index].element);
+            ok = false;
             continue;
+        }
         setupValue_[index] = parseSetupValue(atcl::kSetupFields[index], text);
     }
+    return ok;
 }
 
-void ATCS::copyPointingCurrent(bool markOk)
-{
-    if (!propsDefined_)
-        return;
-    const int group = pointingTermsGroup();
-    if (group < 0)
-        return;
-    const atcl::SetupGroup &spec = atcl::kSetupGroups[group];
-    for (int i = 0; i < spec.count; ++i)
-        PointingCurrentNP[i].setValue(setupValue_[spec.begin + i]);
-    if (markOk)
-        PointingCurrentNP.setState(IPS_OK);
-    PointingCurrentNP.apply();
-}
-
-bool ATCS::writePointingCurrent(double values[], char *names[], int n)
+bool ATCS::writePointingTerms(double values[], char *names[], int n)
 {
     if (!propsDefined_ || !isConnected())
     {
-        LOG_ERROR("Pointing coefficients were not written. The driver is not connected to the controller.");
+        LOG_ERROR("Pointing terms were not written. The driver is not connected to the controller.");
         if (propsDefined_)
         {
-            PointingCurrentNP.setState(IPS_ALERT);
-            PointingCurrentNP.apply();
+            PointingTermsNP.setState(IPS_ALERT);
+            PointingTermsNP.apply();
         }
         return false;
     }
     if (const char *why = setupWriteBlocked(false))
     {
-        PointingCurrentNP.setState(IPS_ALERT);
-        PointingCurrentNP.apply();
-        LOGF_ERROR("Pointing coefficients were not written. %s", why);
+        PointingTermsNP.setState(IPS_ALERT);
+        PointingTermsNP.apply();
+        LOGF_ERROR("Pointing terms were not written. %s", why);
         return false;
     }
     const int group = pointingTermsGroup();
     if (group < 0 || n <= 0)
     {
-        PointingCurrentNP.setState(IPS_ALERT);
-        PointingCurrentNP.apply();
-        LOG_ERROR("Pointing coefficients were not written. No coefficients were in the request.");
+        PointingTermsNP.setState(IPS_ALERT);
+        PointingTermsNP.apply();
+        LOG_ERROR("Pointing terms were not written. No terms were in the request.");
         return false;
     }
     const atcl::SetupGroup &spec = atcl::kSetupGroups[group];
@@ -1545,9 +1557,9 @@ bool ATCS::writePointingCurrent(double values[], char *names[], int n)
     {
         if (names[i] == nullptr)
         {
-            PointingCurrentNP.setState(IPS_ALERT);
-            PointingCurrentNP.apply();
-            LOG_ERROR("Pointing coefficients were not written. A coefficient name was missing.");
+            PointingTermsNP.setState(IPS_ALERT);
+            PointingTermsNP.apply();
+            LOG_ERROR("Pointing terms were not written. A term name was missing.");
             return false;
         }
         const atcl::SetupField *field = nullptr;
@@ -1561,17 +1573,17 @@ bool ATCS::writePointingCurrent(double values[], char *names[], int n)
         }
         if (field == nullptr)
         {
-            PointingCurrentNP.setState(IPS_ALERT);
-            PointingCurrentNP.apply();
-            LOGF_ERROR("Pointing coefficient %s was rejected. ATCS_PM_CURRENT has no such element. Nothing was sent.",
+            PointingTermsNP.setState(IPS_ALERT);
+            PointingTermsNP.apply();
+            LOGF_ERROR("Pointing term %s was rejected. ATCS_POINTING_TERMS has no such element. Nothing was sent.",
                        names[i]);
             return false;
         }
         if (!std::isfinite(values[i]) || values[i] < field->minv || values[i] > field->maxv)
         {
-            PointingCurrentNP.setState(IPS_ALERT);
-            PointingCurrentNP.apply();
-            LOGF_ERROR("Pointing coefficient %s was rejected. It must be from %g to %g. Nothing was sent.",
+            PointingTermsNP.setState(IPS_ALERT);
+            PointingTermsNP.apply();
+            LOGF_ERROR("Pointing term %s was rejected. It must be from %g to %g. Nothing was sent.",
                        field->element, field->minv, field->maxv);
             return false;
         }
@@ -1585,23 +1597,19 @@ bool ATCS::writePointingCurrent(double values[], char *names[], int n)
     {
         for (int i = 0; i < spec.count; ++i)
             PointingTermsNP[i].setValue(previous[i]);
-        PointingCurrentNP.setState(IPS_ALERT);
-        PointingCurrentNP.apply();
-        LOG_ERROR("A pointing coefficient was rejected. The previous values are restored.");
+        PointingTermsNP.setState(IPS_ALERT);
+        PointingTermsNP.apply();
+        LOG_ERROR("A pointing term was rejected. The previous values are restored.");
         return false;
     }
-    readPointingTerms();
+    const bool readBack = readPointingTerms();
     for (int i = 0; i < spec.count; ++i)
-    {
-        const double value = setupValue_[spec.begin + i];
-        PointingTermsNP[i].setValue(value);
-        PointingCurrentNP[i].setValue(value);
-    }
-    PointingTermsNP.setState(IPS_OK);
-    PointingCurrentNP.setState(IPS_OK);
+        PointingTermsNP[i].setValue(setupValue_[spec.begin + i]);
+    PointingTermsNP.setState(readBack ? IPS_OK : IPS_ALERT);
     PointingTermsNP.apply();
-    PointingCurrentNP.apply();
-    LOG_INFO("Pointing coefficients saved on the controller.");
+    if (!readBack)
+        return false;
+    LOG_INFO("Pointing terms saved on the controller.");
     return true;
 }
 
@@ -1615,7 +1623,6 @@ void ATCS::publishSetup()
             np[i].setValue(setupValue_[spec.begin + i]);
         np.apply();
     }
-    copyPointingCurrent(false);
     for (int c = 0; c < atcl::kChoiceCount; ++c)
     {
         INDI::PropertySwitch &sp = choiceProperty(c);
@@ -3788,16 +3795,16 @@ bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char 
         }
         if (propsDefined_ && DriftTrimNP.isNameMatch(name))
             return handleDriftTrim(values, names, n);
-        if (PointingCurrentNP.isNameMatch(name))
-        {
-            writePointingCurrent(values, names, n);
-            return true;
-        }
         for (int g = 0; g < atcl::kSetupGroupCount; ++g)
         {
             INDI::PropertyNumber &np = setupProperty(g);
             if (!np.isNameMatch(name))
                 continue;
+            if (std::strcmp(atcl::kSetupGroups[g].property, "ATCS_POINTING_TERMS") == 0)
+            {
+                writePointingTerms(values, names, n);
+                return true;
+            }
             if (const char *why = setupWriteBlocked(std::strcmp(atcl::kSetupGroups[g].tab, atcl::kSetupTab) == 0))
             {
                 np.setState(IPS_ALERT);
@@ -3942,8 +3949,6 @@ bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char 
                 publishStagedNote();
             np.setState(stepsRejected ? IPS_ALERT : IPS_OK);
             np.apply();
-            if (std::strcmp(atcl::kSetupGroups[g].property, "ATCS_POINTING_TERMS") == 0 && !stepsRejected)
-                copyPointingCurrent(true);
             if (!stepsChanged)
                 LOGF_INFO("%s saved on the controller.", atcl::kSetupGroups[g].label);
             return true;
