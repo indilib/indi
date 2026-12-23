@@ -125,6 +125,9 @@ class ATCS : public INDI::Telescope
         bool applySetupGroup(int group, const double previous[]);
         const char *setupWriteBlocked(bool needsArm);
         void publishSetup();
+        /* ATCS_POINTING_TERMS: range-check the request, write it, and read it back. */
+        bool writePointingTerms(double values[], char *names[], int n);
+        bool readPointingTerms();
         bool readFileSetting(const std::string &getter, std::string &value);
         bool saveSettingsFile(const std::string &typed, bool pointingOnly);
         bool loadSettingsFile(const std::string &typed, bool pointingOnly);

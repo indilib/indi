@@ -173,6 +173,19 @@ bool parsePasscode(const std::string &text, uint32_t &out)
     }
 }
 
+/* Harmonic frequencies (Px1f, Py2f, ...) are kept to 0.01. Every other pointing
+   term is kept to 0.1. Zero means the field is not one of those terms. */
+int pointingTermDecimals(const atcl::SetupField &field)
+{
+    if (std::strcmp(field.property, "ATCS_POINTING_TERMS") != 0 || field.kind != atcl::SetupKind::Number)
+        return 0;
+    const char *mnem = field.getMnem;
+    if (mnem != nullptr && mnem[0] == 'P' && mnem[1] != '\0' && mnem[1] != 'G' && mnem[2] != '\0' && mnem[3] == 'f'
+            && mnem[4] == '\0')
+        return 2;
+    return 1;
+}
+
 } // namespace
 
 ATCS::ATCS()
@@ -632,9 +645,23 @@ bool ATCS::updateProperties()
             for (int i = 0; i < spec.count; ++i)
             {
                 const atcl::SetupField &field = atcl::kSetupFields[spec.begin + i];
-                /* %g prints large counts such as steps/rev as 7.56e+03. Integers are whole numbers. */
+                /* %g prints large counts such as steps/rev as 7.56e+03. Integers are whole numbers.
+                   Pointing terms use the controller's step: 0.1, or 0.01 for a harmonic frequency. */
                 const char *fmt = field.kind == atcl::SetupKind::Integer ? "%.0f" : "%g";
-                np[i].fill(field.element, field.label, fmt, field.minv, field.maxv, 0, setupValue_[spec.begin + i]);
+                double step = 0;
+                const int decimals = pointingTermDecimals(field);
+                if (decimals == 1)
+                {
+                    fmt = "%.1f";
+                    step = 0.1;
+                }
+                else if (decimals == 2)
+                {
+                    fmt = "%.2f";
+                    step = 0.01;
+                }
+                np[i].fill(field.element, field.label, fmt, field.minv, field.maxv, step,
+                           setupValue_[spec.begin + i]);
             }
             np.fill(dev, spec.property, spec.label, spec.tab, IP_RW, 60, IPS_IDLE);
             defineProperty(np);
@@ -1333,8 +1360,16 @@ std::string formatSetupValue(const atcl::SetupField &field, double value)
             std::snprintf(buf, sizeof(buf), "%.4fdeg/sec2", value / 3600.0);
             return buf;
         case atcl::SetupKind::Number:
-            std::snprintf(buf, sizeof(buf), "%.4g", value);
+        {
+            /* %.4g keeps four significant digits, so 1234.56 becomes 1235 and 9999.6
+               becomes 1e+04. Pointing terms are fixed point at the catalog step. */
+            const int decimals = pointingTermDecimals(field);
+            if (decimals > 0)
+                std::snprintf(buf, sizeof(buf), "%.*f", decimals, value);
+            else
+                std::snprintf(buf, sizeof(buf), "%.4g", value);
             return buf;
+        }
     }
     return {};
 }
@@ -1361,6 +1396,16 @@ double parseSetupValue(const atcl::SetupField &field, const std::string &text)
     if (auto n = atcl::parseNumber(text))
         return *n;
     return 0.0;
+}
+
+int pointingTermsGroup()
+{
+    for (int g = 0; g < atcl::kSetupGroupCount; ++g)
+    {
+        if (std::strcmp(atcl::kSetupGroups[g].property, "ATCS_POINTING_TERMS") == 0)
+            return g;
+    }
+    return -1;
 }
 
 } // namespace
@@ -1455,6 +1500,116 @@ bool ATCS::applySetupGroup(int group, const double previous[])
     }
     for (int j = 0; j < nsent; ++j)
         setupValue_[spec.begin + sent[j]] = np[sent[j]].getValue();
+    return true;
+}
+
+bool ATCS::readPointingTerms()
+{
+    const int group = pointingTermsGroup();
+    if (group < 0)
+        return false;
+    const atcl::SetupGroup &spec = atcl::kSetupGroups[group];
+    bool ok = true;
+    for (int i = 0; i < spec.count; ++i)
+    {
+        const int index = spec.begin + i;
+        std::string text;
+        if (!readText(atcl::kSetupFields[index].getMnem, text))
+        {
+            LOGF_ERROR("Pointing term %s could not be read back.", atcl::kSetupFields[index].element);
+            ok = false;
+            continue;
+        }
+        setupValue_[index] = parseSetupValue(atcl::kSetupFields[index], text);
+    }
+    return ok;
+}
+
+bool ATCS::writePointingTerms(double values[], char *names[], int n)
+{
+    if (!propsDefined_ || !isConnected())
+    {
+        LOG_ERROR("Pointing terms were not written. The driver is not connected to the controller.");
+        if (propsDefined_)
+        {
+            PointingTermsNP.setState(IPS_ALERT);
+            PointingTermsNP.apply();
+        }
+        return false;
+    }
+    if (const char *why = setupWriteBlocked(false))
+    {
+        PointingTermsNP.setState(IPS_ALERT);
+        PointingTermsNP.apply();
+        LOGF_ERROR("Pointing terms were not written. %s", why);
+        return false;
+    }
+    const int group = pointingTermsGroup();
+    if (group < 0 || n <= 0)
+    {
+        PointingTermsNP.setState(IPS_ALERT);
+        PointingTermsNP.apply();
+        LOG_ERROR("Pointing terms were not written. No terms were in the request.");
+        return false;
+    }
+    const atcl::SetupGroup &spec = atcl::kSetupGroups[group];
+    for (int i = 0; i < n; ++i)
+    {
+        if (names[i] == nullptr)
+        {
+            PointingTermsNP.setState(IPS_ALERT);
+            PointingTermsNP.apply();
+            LOG_ERROR("Pointing terms were not written. A term name was missing.");
+            return false;
+        }
+        const atcl::SetupField *field = nullptr;
+        for (int e = 0; e < spec.count; ++e)
+        {
+            if (std::strcmp(atcl::kSetupFields[spec.begin + e].element, names[i]) == 0)
+            {
+                field = &atcl::kSetupFields[spec.begin + e];
+                break;
+            }
+        }
+        if (field == nullptr)
+        {
+            PointingTermsNP.setState(IPS_ALERT);
+            PointingTermsNP.apply();
+            LOGF_ERROR("Pointing term %s was rejected. ATCS_POINTING_TERMS has no such element. Nothing was sent.",
+                       names[i]);
+            return false;
+        }
+        if (!std::isfinite(values[i]) || values[i] < field->minv || values[i] > field->maxv)
+        {
+            PointingTermsNP.setState(IPS_ALERT);
+            PointingTermsNP.apply();
+            LOGF_ERROR("Pointing term %s was rejected. It must be from %g to %g. Nothing was sent.",
+                       field->element, field->minv, field->maxv);
+            return false;
+        }
+    }
+
+    double previous[64] {};
+    for (int i = 0; i < spec.count; ++i)
+        previous[i] = PointingTermsNP[i].getValue();
+    PointingTermsNP.update(values, names, n);
+    if (!applySetupGroup(group, previous))
+    {
+        for (int i = 0; i < spec.count; ++i)
+            PointingTermsNP[i].setValue(previous[i]);
+        PointingTermsNP.setState(IPS_ALERT);
+        PointingTermsNP.apply();
+        LOG_ERROR("A pointing term was rejected. The previous values are restored.");
+        return false;
+    }
+    const bool readBack = readPointingTerms();
+    for (int i = 0; i < spec.count; ++i)
+        PointingTermsNP[i].setValue(setupValue_[spec.begin + i]);
+    PointingTermsNP.setState(readBack ? IPS_OK : IPS_ALERT);
+    PointingTermsNP.apply();
+    if (!readBack)
+        return false;
+    LOG_INFO("Pointing terms saved on the controller.");
     return true;
 }
 
@@ -3645,6 +3800,11 @@ bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char 
             INDI::PropertyNumber &np = setupProperty(g);
             if (!np.isNameMatch(name))
                 continue;
+            if (std::strcmp(atcl::kSetupGroups[g].property, "ATCS_POINTING_TERMS") == 0)
+            {
+                writePointingTerms(values, names, n);
+                return true;
+            }
             if (const char *why = setupWriteBlocked(std::strcmp(atcl::kSetupGroups[g].tab, atcl::kSetupTab) == 0))
             {
                 np.setState(IPS_ALERT);
