@@ -54,6 +54,7 @@ class CelestronGPS : public INDI::Telescope, public INDI::GuiderInterface, publi
         virtual bool MoveNS(INDI_DIR_NS dir, TelescopeMotionCommand command) override;
         virtual bool MoveWE(INDI_DIR_WE dir, TelescopeMotionCommand command) override;
         virtual bool Abort() override;
+        virtual bool Disconnect() override;
 
         // Time and Location
         virtual bool updateLocation(double latitude, double longitude, double elevation) override;
@@ -164,6 +165,8 @@ class CelestronGPS : public INDI::Telescope, public INDI::GuiderInterface, publi
         bool stopCustomTracking();
         bool setAxisRates(double raRate, double deRate);
         bool customTrackingActive {false};
+        // a GoTo or Park stopped custom tracking, and no tracking was started or switched off since
+        bool customTrackingInterrupted {false};
         // mount type the default TELESCOPE_TRACK_RATE values were set for
         CELESTRON_TRACK_MODE trackRateDefaultsMode {CTM_OFF};
 

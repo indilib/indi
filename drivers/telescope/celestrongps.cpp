@@ -433,6 +433,7 @@ bool CelestronGPS::updateProperties()
 
             // The mount tracks by itself, so custom tracking is not running: show the mount's own tracking
             customTrackingActive = false;
+            customTrackingInterrupted = false;
             if (TrackModeSP.findOnSwitchIndex() == TRACK_CUSTOM)
             {
                 TrackModeSP.reset();
@@ -609,8 +610,8 @@ bool CelestronGPS::Goto(double ra, double dec)
     }
 
     // custom tracking resumes when the slew completes
-    if (customTrackingActive)
-        stopCustomTracking();
+    if (customTrackingActive && stopCustomTracking())
+        customTrackingInterrupted = true;
 
     if (driver.slew_radec(targetRA + SlewOffsetRa, targetDEC, usePreciseCoords) == false)
     {
@@ -1071,6 +1072,10 @@ bool CelestronGPS::Abort()
     if (customTrackingActive && stopCustomTracking())
         TrackState = SCOPE_IDLE;
 
+    // INDI::Telescope restores the state from before the aborted GoTo or Park, but nothing tracks any more
+    if (customTrackingInterrupted)
+        RememberTrackState = SCOPE_IDLE;
+
     driver.stop_motion(CELESTRON_N);
     driver.stop_motion(CELESTRON_S);
     driver.stop_motion(CELESTRON_W);
@@ -1128,6 +1133,15 @@ bool CelestronGPS::Handshake()
     }
 
     return true;
+}
+
+bool CelestronGPS::Disconnect()
+{
+    // the motors would keep running at the custom rates with no client in control
+    if (customTrackingActive && !stopCustomTracking())
+        LOG_WARN("Failed to stop custom tracking, the mount may still be moving.");
+
+    return INDI::Telescope::Disconnect();
 }
 
 bool CelestronGPS::ISNewSwitch(const char *dev, const char *name, ISState *states, char *names[], int n)
@@ -1696,8 +1710,8 @@ bool CelestronGPS::Park()
     if (fwInfo.controllerVersion >= 5.29 && !driver.unsync())
         return false;
 
-    if (customTrackingActive)
-        stopCustomTracking();
+    if (customTrackingActive && stopCustomTracking())
+        customTrackingInterrupted = true;
 
     LOGF_DEBUG("Parking to Az (%s) Alt (%s)...", AzStr, AltStr);
 
@@ -1813,6 +1827,7 @@ bool CelestronGPS::setCelestronTrackMode(CELESTRON_TRACK_MODE mode)
     if (driver.set_track_mode(mode))
     {
         TrackState = (mode == CTM_OFF) ? SCOPE_IDLE : SCOPE_TRACKING;
+        customTrackingInterrupted = false;
         LOGF_DEBUG("Tracking mode set to %i, %s.", mode, CelestronTrackModeS[mode - 1].label);
         return true;
     }
@@ -2178,6 +2193,7 @@ bool CelestronGPS::startCustomTracking()
         return false;
 
     customTrackingActive = true;
+    customTrackingInterrupted = false;
     // also when called at the end of a slew or on unpark, not only from TELESCOPE_TRACK_STATE
     TrackState = SCOPE_TRACKING;
     LOGF_DEBUG("Custom tracking at axis rates %.4f, %.4f arcsec/s.", TrackRateNP[AXIS_RA].getValue(),

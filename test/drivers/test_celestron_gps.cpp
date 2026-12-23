@@ -72,6 +72,8 @@ class FakeHandController
     public:
         // While true, "L" (GoTo in progress) answers 1.
         std::atomic<bool> slewing {false};
+        // Track mode answered to "t", the last one set with "T": 0 off, 1 Alt-Az, 2 EQ-N, 3 EQ-S.
+        std::atomic<char> trackingMode {1};
 
         std::string reply(const std::string &command)
         {
@@ -88,7 +90,10 @@ class FakeHandController
                 case 'J':
                     return std::string("\x01#", 2);            // aligned
                 case 't':
-                    return std::string("\x01#", 2);            // Alt-Az
+                    return std::string(1, trackingMode) + "#";
+                case 'T':
+                    trackingMode = command[1];
+                    return "#";
                 case 'w':
                     return std::string(8, '\0') + "#";
                 case 'h':
@@ -342,6 +347,84 @@ TEST_F(CelestronGPSTest, gotoResumesCustomTrackingWhenTheSlewCompletes)
     EXPECT_EQ(device.commands(), std::vector<std::string>({axisRate(0x10, 90), axisRate(0x11, 30)}));
 }
 
+// Aborting a GoTo that interrupted custom tracking leaves nothing tracking: the rates are stopped and the mount's own
+// tracking is off. The driver must not report TRACKING, and tracking can be switched on again.
+TEST_F(CelestronGPSTest, abortingAGotoThatInterruptedCustomTrackingEndsIdle)
+{
+    driver.startCustomTracking(60, 30);
+    handController.slewing = true;
+    driver.gotoRaDec(6.1, 22.5);
+    ASSERT_EQ(driver.trackState(), INDI::Telescope::SCOPE_SLEWING);
+
+    driver.setSwitch("TELESCOPE_ABORT_MOTION", "ABORT");
+    handController.slewing = false;
+    EXPECT_EQ(driver.trackState(), INDI::Telescope::SCOPE_IDLE);
+
+    // The next poll shows Track Off.
+    ASSERT_TRUE(driver.ReadScopeStatus());
+    driver.setSwitch("TELESCOPE_TRACK_MODE", "TRACK_SIDEREAL");
+    device.clear();
+    driver.setSwitch("TELESCOPE_TRACK_STATE", "TRACK_ON");
+    EXPECT_EQ(device.commands(), std::vector<std::string>({trackMode(1)}));
+    EXPECT_EQ(driver.trackState(), INDI::Telescope::SCOPE_TRACKING);
+}
+
+// The state before the second GoTo is SLEWING. Restoring it on Abort would look like a completed slew at the next
+// poll and start the custom rates.
+TEST_F(CelestronGPSTest, abortingASecondGotoDoesNotRestartCustomTracking)
+{
+    driver.startCustomTracking(60, 30);
+    handController.slewing = true;
+    driver.gotoRaDec(6.1, 22.5);
+    driver.gotoRaDec(6.2, 22.5);
+    ASSERT_EQ(driver.trackState(), INDI::Telescope::SCOPE_SLEWING);
+
+    driver.setSwitch("TELESCOPE_ABORT_MOTION", "ABORT");
+    handController.slewing = false;
+    EXPECT_EQ(driver.trackState(), INDI::Telescope::SCOPE_IDLE);
+
+    device.clear();
+    ASSERT_TRUE(driver.ReadScopeStatus());
+    for (const auto &command : device.commands())
+    {
+        EXPECT_NE(command[0], 'T') << "the poll after Abort changed the mount's tracking";
+        const bool axisRateCommand = command[0] == 'P' && (command[3] == 0x06 || command[3] == 0x07);
+        EXPECT_FALSE(axisRateCommand) << "the poll after Abort sent an axis rate";
+    }
+    EXPECT_EQ(driver.trackState(), INDI::Telescope::SCOPE_IDLE);
+}
+
+TEST_F(CelestronGPSTest, abortingAParkThatInterruptedCustomTrackingEndsIdle)
+{
+    driver.startCustomTracking(60, 30);
+    handController.slewing = true;
+    driver.setSwitch("TELESCOPE_PARK", "PARK");
+    ASSERT_EQ(driver.trackState(), INDI::Telescope::SCOPE_PARKING);
+
+    driver.setSwitch("TELESCOPE_ABORT_MOTION", "ABORT");
+    EXPECT_EQ(driver.trackState(), INDI::Telescope::SCOPE_IDLE);
+}
+
+// Without this the motors keep running with no client in control, and after reconnecting the driver shows IDLE.
+TEST_F(CelestronGPSTest, disconnectStopsTheCustomRates)
+{
+    driver.startCustomTracking(1800, 900);
+
+    device.clear();
+    driver.setSwitch("CONNECTION", "DISCONNECT");
+    EXPECT_FALSE(driver.isConnected());
+    EXPECT_EQ(device.commands(), std::vector<std::string>({axisRate(0x10, 0), axisRate(0x11, 0)}));
+
+    driver.setSwitch("CONNECTION", "CONNECT");
+    ASSERT_TRUE(driver.isConnected());
+    EXPECT_EQ(driver.trackState(), INDI::Telescope::SCOPE_IDLE);
+
+    // Nothing to stop: disconnecting sends nothing.
+    device.clear();
+    driver.setSwitch("CONNECTION", "DISCONNECT");
+    EXPECT_TRUE(device.commands().empty());
+}
+
 // Connecting and loading the configuration must not move the mount. A configuration saved with Custom selected
 // is loaded while the hand controller tracks by itself: no command may reach the motors, the mode stays Sidereal
 // and the saved rates are kept for when Custom is selected.
@@ -355,6 +438,7 @@ TEST_F(CelestronGPSTest, loadingTheConfigurationDoesNotStartCustomTracking)
 
     // On connect the hand controller reports its own tracking (Alt-Az), so Custom is not running.
     driver.setSwitch("CONNECTION", "DISCONNECT");
+    handController.trackingMode = 1;
     driver.setSwitch("CONNECTION", "CONNECT");
     ASSERT_TRUE(driver.isConnected());
     EXPECT_EQ(driver.trackMode(), INDI::Telescope::TRACK_SIDEREAL);
@@ -382,6 +466,11 @@ TEST_F(CelestronGPSTest, loadingTheConfigurationDoesNotStartCustomTracking)
 
 int main(int argc, char **argv)
 {
+    // Never touch the user's real ~/.indi (park data is written to $HOME/.indi).
+    char homeTemplate[] = "/tmp/test_celestron_gps_home_XXXXXX";
+    const char *home = mkdtemp(homeTemplate);
+    if (home)
+        setenv("HOME", home, 1);
     // Never read or write the user's real ~/.indi driver configuration.
     const std::string configFile = "/tmp/test_celestron_gps_" + std::to_string(getpid()) + "_config.xml";
     setenv("INDICONFIG", configFile.c_str(), 1);
@@ -391,5 +480,12 @@ int main(int argc, char **argv)
     int rc = RUN_ALL_TESTS();
     std::remove(configFile.c_str());
     std::remove((configFile + ".default").c_str());
+    if (home)
+    {
+        const std::string parkData = std::string(home) + "/.indi/ParkData.xml";
+        std::remove(parkData.c_str());
+        std::remove((std::string(home) + "/.indi").c_str());
+        std::remove(home);
+    }
     return rc;
 }
