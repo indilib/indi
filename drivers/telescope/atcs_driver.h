@@ -188,6 +188,7 @@ class ATCS : public INDI::Telescope
         void pushWeather();
         void noteWeatherReject(const atcl::WeatherObservation &obs);
         void publishRefractionUpdate(bool pressure, double mb, bool temperature, double celsius);
+        void switchRefractionToManual();
         void adoptRefractionBaseline();
         const char *refractionSetter(const char *element) const;
 

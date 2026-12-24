@@ -1873,13 +1873,21 @@ bool ATCS::loadSettingsFile(const std::string &typed, bool pointingOnly)
         return false;
     }
     if (result.changed.empty())
-    {
         LOGF_INFO("%s matches the controller. Nothing was sent.", path.c_str());
-        return true;
+    else
+    {
+        LOGF_INFO("Loaded %s. Changed %d: %s", path.c_str(), static_cast<int>(result.changed.size()), changed.c_str());
+        if (!pointingOnly)
+            LOG_WARN("Disconnect and connect again so every tab shows the loaded settings.");
     }
-    LOGF_INFO("Loaded %s. Changed %d: %s", path.c_str(), static_cast<int>(result.changed.size()), changed.c_str());
-    if (!pointingOnly)
-        LOG_WARN("Disconnect and connect again so every tab shows the loaded settings.");
+    /* PSrt/PSrp in the file replace the station sample, but Auto still owns refraction.
+       Forget the last push and send the station values now, without waiting for a 0.5 C
+       or 1 hPa change. */
+    if (refractionFromWeather())
+    {
+        resetWeatherTracking();
+        pushWeather();
+    }
     return true;
 }
 
@@ -4032,6 +4040,10 @@ bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char 
                 np.apply();
                 if (stepsStageAlert_)
                     publishStagedNote();
+                /* Set with the values already shown is still a manual choice. Auto (Weather)
+                   switches to Manual here too, and nothing is sent to the controller. */
+                if (!stepsRejected && std::strcmp(atcl::kSetupGroups[g].property, "ATCS_REFRACTION_SET") == 0)
+                    switchRefractionToManual();
                 return true;
             }
             if (!applySetupGroup(g, previous))
@@ -4075,14 +4087,7 @@ bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char 
             {
                 adoptRefractionBaseline();
                 /* A successful Set is a manual entry. Auto (Weather) switches to Manual. */
-                if (refractionFromWeather())
-                {
-                    RefractionSourceSP[0].setState(ISS_ON);
-                    RefractionSourceSP[1].setState(ISS_OFF);
-                    RefractionSourceSP.setState(IPS_OK);
-                    RefractionSourceSP.apply();
-                    LOG_INFO("Refraction source switched to manual.");
-                }
+                switchRefractionToManual();
             }
             if (!stepsChanged)
                 LOGF_INFO("%s saved on the controller.", atcl::kSetupGroups[g].label);
@@ -4250,11 +4255,17 @@ bool ATCS::ISNewSwitch(const char *dev, const char *name, ISState *states, char 
                 return true;
             }
             const char *value = atcl::kQuickKeyFunctions[index];
+            /* previous is the last value this driver read. Maestro can change KSq1 after that.
+               Read KGq1 before skipping the write, and write when the controller differs. */
             if (previous == value)
             {
-                qKeyUnreadable_ = false;
-                showQKey(IPS_OK);
-                return true;
+                std::string live;
+                if (readText(atcl::kGetQuickKey, live) && live == value)
+                {
+                    qKeyUnreadable_ = false;
+                    showQKey(IPS_OK);
+                    return true;
+                }
             }
             if (!execOk(atcl::kSetQuickKey, value))
             {
@@ -4283,6 +4294,12 @@ bool ATCS::ISNewSwitch(const char *dev, const char *name, ISState *states, char 
             }
             qKey_ = readback;
             qKeyUnreadable_ = false;
+            if (readback != value)
+            {
+                showQKey(IPS_ALERT);
+                LOGF_ERROR("Q Key was set to %s, but the controller reported %s.", value, readback.c_str());
+                return true;
+            }
             showQKey(IPS_OK);
             return true;
         }
@@ -5322,6 +5339,17 @@ void ATCS::publishRefractionUpdate(bool pressure, double mb, bool temperature, d
         RefractionSetNP.setState(IPS_OK);
         RefractionSetNP.apply();
     }
+}
+
+void ATCS::switchRefractionToManual()
+{
+    if (!refractionFromWeather())
+        return;
+    RefractionSourceSP[0].setState(ISS_ON);
+    RefractionSourceSP[1].setState(ISS_OFF);
+    RefractionSourceSP.setState(IPS_OK);
+    RefractionSourceSP.apply();
+    LOG_INFO("Refraction source switched to manual.");
 }
 
 void ATCS::adoptRefractionBaseline()
