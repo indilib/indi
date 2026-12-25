@@ -55,6 +55,16 @@ TARGET_LINK_LIBRARIES(test_telescope_simulator
 )
 ADD_TEST(test_telescope_simulator test_telescope_simulator)
 
+ADD_EXECUTABLE(test_telescope_parking
+    test_telescope_parking.cpp
+)
+TARGET_LINK_LIBRARIES(test_telescope_parking
+    indidriver
+    ${GTEST_BOTH_LIBRARIES}
+    ${CMAKE_THREAD_LIBS_INIT}
+)
+ADD_TEST(test_telescope_parking test_telescope_parking)
+
 ADD_EXECUTABLE(test_first_client_config
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/focuser/focus_simulator.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/weather/weatherwatcher.cpp"
