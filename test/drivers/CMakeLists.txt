@@ -137,6 +137,25 @@ TARGET_LINK_LIBRARIES(test_lx200_onstep
 )
 ADD_TEST(test_lx200_onstep test_lx200_onstep)
 
+# When mount drivers report the end of a park, against fake mounts on pseudo terminals.
+IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    ADD_EXECUTABLE(test_mount_park_completion
+        ${LX200GENERIC_SOURCES}
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/mxhd_serial.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/mxhd_telescope.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/synscandriver.cpp"
+        test_mount_park_completion.cpp
+    )
+    TARGET_COMPILE_DEFINITIONS(test_mount_park_completion PRIVATE -D_XOPEN_SOURCE=600 -D_POSIX_C_SOURCE=200809L)
+    TARGET_LINK_LIBRARIES(test_mount_park_completion
+        indidriver
+        util
+        ${GTEST_BOTH_LIBRARIES}
+        ${CMAKE_THREAD_LIBS_INIT}
+    )
+    ADD_TEST(test_mount_park_completion test_mount_park_completion)
+ENDIF()
+
 # The Pegasus NYX-101 driver lives in indi_lx200generic as well.
 ADD_EXECUTABLE(test_lx200_pegasus_nyx101
     ${LX200GENERIC_SOURCES}
