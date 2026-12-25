@@ -308,6 +308,20 @@ TEST(ParkIsNotOverridden, AstroTrac)
     {
         driver.sendNumbers("MOUNT_ENCODERS", {{"AXIS_RA", 10}, {"AXIS_DE", 20}});
     });
+
+    // A parked mount, which may stand under a closed roof, must not move either.
+    driver.SetParked(true);
+    mount.clear();
+    driver.sendNumbers("MOUNT_ENCODERS", {{"AXIS_RA", 30}, {"AXIS_DE", 40}});
+    EXPECT_TRUE(driver.isParked());
+    EXPECT_EQ(driver.TrackState, INDI::Telescope::SCOPE_PARKED);
+
+    driver.SetParked(false);
+    driver.sendNumbers("MOUNT_ENCODERS", {{"AXIS_RA", 50}, {"AXIS_DE", 60}});
+    // Each slew waits for its reply, so one that was sent while parked would be here as well.
+    EXPECT_EQ(count(mount.commands(), "<1p30.000000>"), 0);
+    EXPECT_EQ(count(mount.commands(), "<2p40.000000>"), 0);
+    EXPECT_EQ(count(mount.commands(), "<1p50.000000>"), 1);
 }
 
 TEST(ParkIsNotOverridden, IEQProLegacy)
