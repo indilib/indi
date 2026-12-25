@@ -89,6 +89,16 @@ TARGET_LINK_LIBRARIES(test_dome_shutter_park_policy
 )
 ADD_TEST(test_dome_shutter_park_policy test_dome_shutter_park_policy)
 
+ADD_EXECUTABLE(test_ccd_rotator_steps
+    test_ccd_rotator_steps.cpp
+)
+TARGET_LINK_LIBRARIES(test_ccd_rotator_steps
+    indidriver
+    ${GTEST_BOTH_LIBRARIES}
+    ${CMAKE_THREAD_LIBS_INIT}
+)
+ADD_TEST(test_ccd_rotator_steps test_ccd_rotator_steps)
+
 ADD_EXECUTABLE(test_power_interface
     test_power_interface.cpp
 )
