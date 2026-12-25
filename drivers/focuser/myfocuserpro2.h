@@ -26,6 +26,7 @@
 
 #include "indifocuser.h"
 
+#include <pthread.h>
 #include <time.h>           // for nsleep() R Brown June 2021
 #include <errno.h>          // for nsleep() R Brown June 2021
 

@@ -311,6 +311,9 @@ bool Telescope::initProperties()
 
 void Telescope::ISGetProperties(const char *dev)
 {
+    // Read the config for the first client only, so another client connecting does not revert the dome policy.
+    const bool firstClient = !isInitializationComplete();
+
     DefaultDevice::ISGetProperties(dev);
 
     if (CanGOTO())
@@ -318,7 +321,8 @@ void Telescope::ISGetProperties(const char *dev)
         defineProperty(ActiveDeviceTP);
 
         ISState isDomeIgnored = ISS_OFF;
-        if (IUGetConfigSwitch(getDeviceName(), DomePolicySP.getName(), DomePolicySP[DOME_IGNORED].getName(), &isDomeIgnored) == 0)
+        if (firstClient &&
+                IUGetConfigSwitch(getDeviceName(), DomePolicySP.getName(), DomePolicySP[DOME_IGNORED].getName(), &isDomeIgnored) == 0)
         {
             DomePolicySP[DOME_IGNORED].setState(isDomeIgnored);
             DomePolicySP[DOME_LOCKS].setState((isDomeIgnored == ISS_ON) ? ISS_OFF : ISS_ON);
@@ -390,7 +394,9 @@ bool Telescope::updateProperties()
             defineProperty(ParkSP);
             if (parkDataType != PARK_NONE)
             {
-                defineProperty(ParkPositionNP);
+                // PARK_SIMPLE has no park position, its property is never filled.
+                if (parkDataType != PARK_SIMPLE)
+                    defineProperty(ParkPositionNP);
                 defineProperty(ParkOptionSP);
             }
         }
@@ -454,7 +460,8 @@ bool Telescope::updateProperties()
             deleteProperty(ParkSP);
             if (parkDataType != PARK_NONE)
             {
-                deleteProperty(ParkPositionNP);
+                if (parkDataType != PARK_SIMPLE)
+                    deleteProperty(ParkPositionNP);
                 deleteProperty(ParkOptionSP);
             }
         }
@@ -832,6 +839,15 @@ bool Telescope::ISNewNumber(const char *dev, const char *name, double values[], 
                     }
                 }
 
+                // A goto or sync must not override a park in progress. The park carries on.
+                if (isParking())
+                {
+                    LOG_WARN("Mount is parking. Abort parking before issuing any motion/sync commands.");
+                    EqNP.setState(lastEqState = IPS_BUSY);
+                    EqNP.apply();
+                    return false;
+                }
+
                 // Check if it can sync
                 if (CanSync())
                 {
@@ -1040,12 +1056,29 @@ bool Telescope::ISNewSwitch(const char *dev, const char *name, ISState *states, 
         ///////////////////////////////////
         if (ParkSP.isNameMatch(name))
         {
-            if (TrackState == SCOPE_PARKING)
+            if (isParking())
             {
+                const char *requested = IUFindOnSwitchName(states, names, n);
+                const bool parkAgain  = requested != nullptr && ParkSP[PARK].isNameMatch(requested);
+
+                // Several clients can ask for the same park, e.g. on a weather alert. Only an unpark request cancels it.
+                if (parkAgain)
+                    LOG_INFO("Telescope is already parking.");
+                else if (Abort())
+                {
+                    restoreTrackState();
+                    ParkSP.reset();
+                    ParkSP.setState(IPS_ALERT);
+                    ParkSP.apply();
+                    LOG_INFO("Parking aborted.");
+                    return true;
+                }
+                else
+                    LOG_ERROR("Failed to abort parking.");
+
                 ParkSP.reset();
-                ParkSP.setState(IPS_ALERT);
-                Abort();
-                LOG_INFO("Parking/Unparking aborted.");
+                ParkSP[PARK].setState(ISS_ON);
+                ParkSP.setState(IPS_BUSY);
                 ParkSP.apply();
                 return true;
             }
@@ -1108,7 +1141,9 @@ bool Telescope::ISNewSwitch(const char *dev, const char *name, ISState *states, 
             }
             else
             {
-                ParkSP[preIndex].setState(ISS_ON);
+                // Neither is selected without park data or after an aborted park.
+                if (preIndex >= 0)
+                    ParkSP[preIndex].setState(ISS_ON);
                 ParkSP.setState(IPS_ALERT);
             }
 
@@ -1132,6 +1167,18 @@ bool Telescope::ISNewSwitch(const char *dev, const char *name, ISState *states, 
                     MovementNSSP.apply();
                     return false;
                 }
+            }
+
+            // The park replaces any manual motion. A late stop is refused as well: it would stop the park on one axis.
+            if (isParking())
+            {
+                if (IUFindOnSwitchName(states, names, n) != nullptr)
+                    LOG_WARN("Mount is parking. Abort parking before issuing any motion/sync commands.");
+                MovementNSSP.reset();
+                MovementNSSP.setState(IPS_IDLE);
+                MovementNSSP.apply();
+                last_ns_motion = -1;
+                return false;
             }
 
             MovementNSSP.update(states, names, n);
@@ -1207,6 +1254,18 @@ bool Telescope::ISNewSwitch(const char *dev, const char *name, ISState *states, 
                 }
             }
 
+            // The park replaces any manual motion. A late stop is refused as well: it would stop the park on one axis.
+            if (isParking())
+            {
+                if (IUFindOnSwitchName(states, names, n) != nullptr)
+                    LOG_WARN("Mount is parking. Abort parking before issuing any motion/sync commands.");
+                MovementWESP.reset();
+                MovementWESP.setState(IPS_IDLE);
+                MovementWESP.apply();
+                last_we_motion = -1;
+                return false;
+            }
+
             MovementWESP.update(states, names, n);
 
             int current_motion = MovementWESP.findOnSwitchIndex();
@@ -1279,6 +1338,17 @@ bool Telescope::ISNewSwitch(const char *dev, const char *name, ISState *states, 
         if (HomeSP.isNameMatch(name))
         {
             auto onSwitchName = IUFindOnSwitchName(states, names, n);
+
+            // Neither start homing nor stop the mount for a homing that the park replaced.
+            // Leave the property as it is: some drivers park by homing and follow the park in it (LX200 ZEQ25).
+            if (isParking())
+            {
+                if (onSwitchName != nullptr)
+                    LOG_ERROR("Cannot home while parking.");
+                HomeSP.apply();
+                return true;
+            }
+
             // No switch selected. Cancel whatever action if any and return
             if (onSwitchName == NULL)
             {
@@ -1358,10 +1428,7 @@ bool Telescope::ISNewSwitch(const char *dev, const char *name, ISState *states, 
                 //TrackState = SCOPE_IDLE;
                 // For Idle, Tracking, Parked state, we do not change its status, it should remain as is.
                 // For Slewing & Parking, state should go back to last remembered state.
-                if (TrackState == SCOPE_SLEWING || TrackState == SCOPE_PARKING)
-                {
-                    TrackState = RememberTrackState;
-                }
+                restoreTrackState();
             }
             else
                 AbortSP.setState(IPS_ALERT);
@@ -1427,6 +1494,13 @@ bool Telescope::ISNewSwitch(const char *dev, const char *name, ISState *states, 
         ///////////////////////////////////
         if (TrackModeSP.isNameMatch(name))
         {
+            if (isParking())
+            {
+                LOG_WARN("Telescope is parking, abort parking before changing track mode.");
+                TrackModeSP.apply();
+                return false;
+            }
+
             int prevIndex = TrackModeSP.findOnSwitchIndex();
             TrackModeSP.update(states, names, n);
             int currIndex = TrackModeSP.findOnSwitchIndex();
@@ -1461,6 +1535,14 @@ bool Telescope::ISNewSwitch(const char *dev, const char *name, ISState *states, 
         ///////////////////////////////////
         if (TrackStateSP.isNameMatch(name))
         {
+            // Engaging or disengaging tracking would replace the parking state, and the park would never complete.
+            if (isParking())
+            {
+                LOG_WARN("Telescope is parking, abort parking before changing tracking.");
+                TrackStateSP.apply();
+                return false;
+            }
+
             int previousState = TrackStateSP.findOnSwitchIndex();
             TrackStateSP.update(states, names, n);
             int targetState = TrackStateSP.findOnSwitchIndex();
@@ -2099,6 +2181,23 @@ void Telescope::SetParked(bool isparked)
 bool Telescope::isParked()
 {
     return IsParked;
+}
+
+bool Telescope::isParking() const
+{
+    return TrackState == SCOPE_PARKING;
+}
+
+void Telescope::restoreTrackState()
+{
+    if (TrackState != SCOPE_SLEWING && TrackState != SCOPE_PARKING)
+        return;
+
+    // Never go back to parking or parked: drivers take a stopped mount in the parking state for a parked one.
+    if (RememberTrackState == SCOPE_PARKING || RememberTrackState == SCOPE_PARKED)
+        RememberTrackState = SCOPE_IDLE;
+
+    TrackState = RememberTrackState;
 }
 
 bool Telescope::InitPark()

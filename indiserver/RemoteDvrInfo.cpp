@@ -22,6 +22,7 @@
 #include "Msg.hpp"
 #include "CommandLineArgs.hpp"
 
+#include <cerrno>
 #include <cstdio>
 #include <sys/socket.h>
 #include <netinet/in.h>

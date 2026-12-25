@@ -22,6 +22,7 @@
 #include "ClInfo.hpp"
 #include "CommandLineArgs.hpp"
 
+#include <cerrno>
 #include <sys/un.h>
 #include <sys/socket.h>
 #include <fcntl.h>

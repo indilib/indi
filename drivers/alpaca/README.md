@@ -5,7 +5,7 @@ The INDI Alpaca Server is a bridge that allows ASCOM Alpaca clients to connect t
 ## Features
 
 - Automatic discovery of INDI devices
-- Support for telescope/mount devices (with more device types planned)
+- Support for telescopes/mounts, cameras and focusers (with more device types planned)
 - Full implementation of the Alpaca REST API
 - ASCOM Alpaca Discovery Protocol support for network device discovery
 - Configurable server settings
@@ -49,14 +49,37 @@ The Alpaca server will start automatically when the driver is connected, after a
 
 Currently, the following INDI device types are supported:
 
-- Telescopes/Mounts
+- Telescopes/Mounts (Alpaca `telescope`)
+- Cameras (Alpaca `camera`)
+- Focusers (Alpaca `focuser`)
 
 Support for the following device types is planned:
 
-- Cameras
 - Filter Wheels
-- Focusers
 - Domes
+
+An INDI device is served as one Alpaca device for each supported interface its driver reports. A mount with a focuser
+port, such as OnStep, is served as an Alpaca `telescope` and an Alpaca `focuser`. Alpaca numbers devices from 0
+within each device type.
+
+### Focusers
+
+Focusers are served as ASCOM Alpaca focusers (IFocuserV3), from the standard INDI focuser properties:
+
+| Alpaca | INDI |
+|---|---|
+| `Absolute`, `Position`, `MaxStep` | `ABS_FOCUS_POSITION` (`Position` is not implemented on a relative focuser) |
+| `Move` | `ABS_FOCUS_POSITION`, or on a relative focuser `FOCUS_MOTION` then `REL_FOCUS_POSITION` |
+| `MaxIncrement` | the smaller of the `REL_FOCUS_POSITION` and `ABS_FOCUS_POSITION` maximums |
+| `IsMoving` | true from `Move` until the driver reports the move done or failed |
+| `Halt` | `FOCUS_ABORT_MOTION` |
+| `Temperature` | `FOCUS_TEMPERATURE`, if the driver defines it |
+
+`StepSize` and temperature compensation have no standard INDI property and are reported as not implemented. A focuser
+that moves only by direction and time, without steps, cannot be moved through Alpaca.
+
+Setting `Connected` to true connects the INDI device if it is not connected yet. Setting it to false does not
+disconnect the INDI device, which may also be serving a mount or other INDI clients such as KStars/Ekos.
 
 ## Alpaca API
 

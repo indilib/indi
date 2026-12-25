@@ -301,7 +301,7 @@ static std::string formatDecSd(double decDeg)
 
 MXHDTelescope::MXHDTelescope()
 {
-    setVersion(1, 0);
+    setVersion(1, 1);
     setDefaultPollingPeriod(4000);
     uint32_t capabilities =
         TELESCOPE_CAN_GOTO |
@@ -848,6 +848,19 @@ bool MXHDTelescope::Sync(double ra, double dec)
 
 bool MXHDTelescope::Park()
 {
+    // End a running guide pulse now: its :Q# would stop the mount on its way to the park position.
+    GuideAxis guideAxis = GuideAxis::RA;
+    uint64_t guideToken = 0;
+    bool guiding = false;
+    {
+        std::lock_guard<std::mutex> lock(m_guideMutex);
+        guiding = m_guideActive;
+        guideAxis = m_guideAxis;
+        guideToken = m_guideTokenGen.load();
+    }
+    if (guiding)
+        completeTimedGuidePulse(guideAxis, guideToken, true);
+
     // MX-HD Park: @Hm#
     if (!mxhdSend("@Hm#"))
         return false;
@@ -981,6 +994,7 @@ bool MXHDTelescope::Abort()
             HomeSP.s = IPS_ALERT;
             IDSetSwitch(&HomeSP, nullptr);
         }
+        m_parkCommandActive = false;
         m_unparkCommandActive = false;
         m_homeCommandActive = false;
         startAbortFinalize(180);
@@ -992,6 +1006,8 @@ bool MXHDTelescope::Abort()
         std::string resp;
         if (!mxhdQueryHash(":Q#", resp))
             return false;
+        // The mount stopped short of the park position: it must not be taken for parked.
+        m_parkCommandActive = false;
         m_unparkCommandActive = false;
         m_homeCommandActive = false;
         return true;
@@ -1000,6 +1016,7 @@ bool MXHDTelescope::Abort()
     // Not slewing & not homing: do a safe stop sequence.
     if (!mxhdSend("@ME0#"))
         return false;
+    m_parkCommandActive = false;
     m_unparkCommandActive = false;
     m_homeCommandActive = false;
     startAbortFinalize(90);
@@ -1085,6 +1102,12 @@ IPState MXHDTelescope::startTimedGuidePulse(GuideAxis axis, int direction, uint3
 
     if (!isConnected() || moveCmd == nullptr)
         return IPS_ALERT;
+
+    if (m_parkCommandActive)
+    {
+        LOG_WARN("Cannot guide while parking.");
+        return IPS_ALERT;
+    }
 
     uint64_t token = 0;
     bool needStopFirst = false;
@@ -1193,6 +1216,15 @@ bool MXHDTelescope::ISNewSwitch(const char *dev, const char *name, ISState *stat
 
     if (std::strcmp(name, HomeSP.name) == 0)
     {
+        // The end of the homing would be taken for the end of the park.
+        if (m_parkCommandActive)
+        {
+            LOG_WARN("Cannot home while parking.");
+            HomeSP.s = IPS_ALERT;
+            IDSetSwitch(&HomeSP, nullptr);
+            return true;
+        }
+
         IUUpdateSwitch(&HomeSP, states, names, n);
         if (HomeS[0].s == ISS_ON)
         {

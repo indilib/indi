@@ -39,13 +39,19 @@ static std::unique_ptr<MLAstroRPA> rpa(new MLAstroRPA());
 MLAstroRPA::MLAstroRPA()
     : PACInterface(this)
 {
-    setVersion(1, 3);
+    setVersion(1, 4);
     SetCapability(PAC_HAS_SPEED    |
                   PAC_CAN_REVERSE  |
                   PAC_HAS_POSITION |
                   PAC_CAN_HOME     |
                   PAC_HAS_BACKLASH |
-                  PAC_CAN_SYNC);
+                  PAC_CAN_JOG);
+
+    m_JogTimer.setInterval(JOG_RESEND_MS);
+    m_JogTimer.callOnTimeout([this]()
+    {
+        resendJog();
+    });
 }
 
 /////////////////////////////////////////////////////////////////////////////
@@ -81,10 +87,6 @@ bool MLAstroRPA::initProperties()
     // WiFi connection light
     WiFiLP[0].fill("WIFI", "WiFi", IPS_IDLE);
     WiFiLP.fill(getDeviceName(), "RPA_WIFI", "WiFi", MAIN_CONTROL_TAB, IPS_IDLE);
-
-    // Homed status light
-    HomedLP[0].fill("HOMED", "Homed", IPS_IDLE);
-    HomedLP.fill(getDeviceName(), "RPA_HOMED", "Home", MAIN_CONTROL_TAB, IPS_IDLE);
 
     // ── Options tab ───────────────────────────────────────────────────────
 
@@ -239,12 +241,14 @@ bool MLAstroRPA::updateProperties()
     {
         defineProperty(StatusTP);
         defineProperty(WiFiLP);
-        defineProperty(HomedLP);
         defineProperty(AzSoftLimitsNP);
         defineProperty(AltSoftLimitsNP);
         defineProperty(AltOvershootSP);
         defineProperty(AltOvershootDirSP);
         defineProperty(AltOvershootAmountNP);
+        // Clients order the tabs by when they first see them: define the PAC properties here so that
+        // Motion Control comes right after Options, before the driver's own tabs.
+        PACI::updateProperties();
         defineProperty(CorrectionPercentNP);
         defineProperty(CorrectionOvershootSP);
         defineProperty(CorrectionOvershootDirSP);
@@ -263,7 +267,6 @@ bool MLAstroRPA::updateProperties()
     {
         deleteProperty(StatusTP);
         deleteProperty(WiFiLP);
-        deleteProperty(HomedLP);
         deleteProperty(AzSoftLimitsNP);
         deleteProperty(AltSoftLimitsNP);
         deleteProperty(AltOvershootSP);
@@ -282,9 +285,14 @@ bool MLAstroRPA::updateProperties()
         deleteProperty(APPasswordTP);
         deleteProperty(FirmwareInfoTP);
         deleteProperty(WiFiInfoTP);
+
+        // The device stops a jog by itself once the move commands stop (500 ms watchdog).
+        clearJog();
+        m_InJogMode = false;
+
+        PACI::updateProperties();
     }
 
-    PACI::updateProperties();
     return true;
 }
 
@@ -470,13 +478,8 @@ bool MLAstroRPA::parseTelemetry(const char *response)
             }
             else if (strcmp(key, "Home") == 0)
             {
-                bool homed = (v != 0.0);
-                if (homed != m_IsHomed)
-                {
-                    m_IsHomed = homed;
-                    HomedLP[0].setState(homed ? IPS_OK : IPS_IDLE);
-                    HomedLP.apply();
-                }
+                // A home reference is set: Return Home needs one.
+                m_IsHomed = (v != 0.0);
             }
             else if (strcmp(key, "WSta") == 0)
             {
@@ -801,6 +804,13 @@ IPState MLAstroRPA::sendRelativeMove(double degrees, const char *cmdPos, const c
     if (degrees == 0.0)
         return IPS_OK;
 
+    // In jog mode the move command would start a jog instead of a move by an angle.
+    if (isJogging())
+    {
+        LOG_ERROR("Stop jogging before moving an axis.");
+        return IPS_ALERT;
+    }
+
     int d, m, s;
     bool positive;
     degreesToDMS(degrees, d, m, s, positive);
@@ -924,6 +934,12 @@ IPState MLAstroRPA::MoveBoth(double azDegrees, double altDegrees)
         return IPS_OK;
     }
 
+    if (isJogging())
+    {
+        LOG_ERROR("Stop jogging before moving the axes.");
+        return IPS_ALERT;
+    }
+
     if (azDegrees != requestedAz || altDegrees != requestedAlt)
         LOGF_INFO("MoveBoth: correction applied — requested AZ %.4f° / ALT %.4f° → AZ %.4f° / ALT %.4f°.",
                   requestedAz, requestedAlt, azDegrees, altDegrees);
@@ -981,6 +997,16 @@ bool MLAstroRPA::AbortMotion()
 
     m_IsMoving = false;
     m_IsHoming = false;
+
+    // A jog ends with the abort (the PAC interface resets the jog switches); relative moves need JoRe:1 again.
+    clearJog();
+    if (m_InJogMode)
+    {
+        if (sendCommand("JoRe:1", res) && strncmp(res, "ok", 2) == 0)
+            m_InJogMode = false;
+        else
+            LOGF_WARN("Could not switch back to relative mode: %s", res);
+    }
     LOG_INFO("MLAstro RPA motion stopped.");
     return true;
 }
@@ -1071,6 +1097,12 @@ bool MLAstroRPA::SetHome()
 /////////////////////////////////////////////////////////////////////////////
 IPState MLAstroRPA::GoHome()
 {
+    if (isJogging())
+    {
+        LOG_ERROR("Stop jogging before returning home.");
+        return IPS_ALERT;
+    }
+
     if (!m_IsHomed)
     {
         LOG_ERROR("No home position set. Please set home first.");
@@ -1109,52 +1141,251 @@ bool MLAstroRPA::ResetHome()
         return false;
     }
     m_IsHomed = false;
-    HomedLP[0].setState(IPS_IDLE);
-    HomedLP.apply();
     return true;
 }
 
 /////////////////////////////////////////////////////////////////////////////
-/// SyncAZ  –  marks current position as the AZ reference (zero)
-/// The device has no arbitrary-value position sync, so any sync
-/// operation calls SetH:1 which zeros both axes simultaneously.
+/// Jog  –  continuous motion in the device's jog mode (JoRe:0). The move
+/// command (e.g. MAzR:1) must be repeated every 200-300 ms while held; the
+/// device stops by itself 500 ms after the last one. :0 releases it.
 /////////////////////////////////////////////////////////////////////////////
-bool MLAstroRPA::SyncAZ(double degrees)
+bool MLAstroRPA::JogAZ(int direction)
 {
-    INDI_UNUSED(degrees);
-    // SetH:1 is the only "sync" mechanism available; it sets (0,0).
-    char res[DRIVER_LEN] = {0};
-    if (!sendCommand("SetH:1", res))
-        return false;
+    // Positive = right (as MANUAL_AZ_STEP and MoveAZ)
+    return jogAxis(m_JogAZ, direction, "MAzR", "MAzL");
+}
 
-    if (strncmp(res, "ok", 2) != 0)
+bool MLAstroRPA::JogALT(int direction)
+{
+    // Positive = up (as MANUAL_ALT_STEP and MoveALT)
+    return jogAxis(m_JogALT, direction, "MAlU", "MAlD");
+}
+
+bool MLAstroRPA::jogAxis(int &active, int direction, const char *cmdPos, const char *cmdNeg)
+{
+    char cmd[32] = {0};
+    char res[DRIVER_LEN] = {0};
+    direction = (direction > 0) - (direction < 0);
+
+    if (direction == active)
+        return true;
+
+    // Release the held direction first, also when reversing.
+    if (active != 0)
     {
-        LOGF_ERROR("SyncAZ: unexpected response: %s", res);
+        snprintf(cmd, sizeof(cmd), "%s:0", active > 0 ? cmdPos : cmdNeg);
+        const bool released = sendCommand(cmd, res);
+        active = 0;
+        if (!released)
+        {
+            // Without the repeated move command the device stops within 500 ms anyway.
+            finishJogIfIdle();
+            return false;
+        }
+    }
+
+    if (direction == 0)
+    {
+        finishJogIfIdle();
+        return true;
+    }
+
+    if (ManualAdjustmentNP.getState() == IPS_BUSY || m_IsHoming)
+    {
+        LOG_ERROR("Wait for the current move to finish before jogging.");
+        finishJogIfIdle();
         return false;
     }
-    m_IsHomed = true;
-    LOG_INFO("AZ synced: current position set as reference (0).");
+
+    // The device checks its soft limits only for the target of a relative move, never in jog mode: the driver
+    // watches the position itself, starting from here.
+    if (!isJogging() && !readJogPosition())
+    {
+        LOG_ERROR("Jog refused: the position could not be read.");
+        finishJogIfIdle();
+        return false;
+    }
+
+    if (!m_InJogMode)
+    {
+        if (!sendCommand("JoRe:0", res) || strncmp(res, "ok", 2) != 0)
+        {
+            LOGF_ERROR("Could not switch to jog mode: %s", res);
+            return false;
+        }
+        m_InJogMode = true;
+    }
+
+    snprintf(cmd, sizeof(cmd), "%s:1", direction > 0 ? cmdPos : cmdNeg);
+    if (!sendCommand(cmd, res) || strncmp(res, "ok", 2) != 0)
+    {
+        LOGF_ERROR("Jog rejected: %s", res);
+        finishJogIfIdle();
+        return false;
+    }
+
+    active = direction;
+    m_JogStart = std::chrono::steady_clock::now();
+    if (!m_JogTimer.isActive())
+        m_JogTimer.start();
+    LOGF_INFO("Jogging %s...", !strcmp(cmdPos, "MAzR") ? (direction > 0 ? "azimuth right" : "azimuth left") :
+              (direction > 0 ? "altitude up" : "altitude down"));
     return true;
 }
 
-/////////////////////////////////////////////////////////////////////////////
-/// SyncALT  –  same mechanism as SyncAZ
-/////////////////////////////////////////////////////////////////////////////
-bool MLAstroRPA::SyncALT(double degrees)
+void MLAstroRPA::endAxisJog(int &active, const char *cmdPos, const char *cmdNeg, INDI::PropertySwitch &jogSP,
+                            IPState state)
 {
-    INDI_UNUSED(degrees);
-    char res[DRIVER_LEN] = {0};
-    if (!sendCommand("SetH:1", res))
-        return false;
-
-    if (strncmp(res, "ok", 2) != 0)
+    if (active != 0)
     {
-        LOGF_ERROR("SyncALT: unexpected response: %s", res);
-        return false;
+        char cmd[32] = {0};
+        char res[DRIVER_LEN] = {0};
+        snprintf(cmd, sizeof(cmd), "%s:0", active > 0 ? cmdPos : cmdNeg);
+        sendCommand(cmd, res);
+        active = 0;
     }
-    m_IsHomed = true;
-    LOG_INFO("ALT synced: current position set as reference (0).");
+    jogSP.reset();
+    jogSP.setState(state);
+    jogSP.apply();
+}
+
+void MLAstroRPA::resendJog()
+{
+    if (!isConnected() || !isJogging())
+    {
+        clearJog();
+        return;
+    }
+
+    const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(
+                             std::chrono::steady_clock::now() - m_JogStart).count();
+    if (seconds >= JOG_MAX_SECONDS)
+    {
+        LOGF_WARN("Jog stopped after %d seconds. Turn the jog switch on again to continue.", JOG_MAX_SECONDS);
+        if (m_JogAZ != 0)
+            endAxisJog(m_JogAZ, "MAzR", "MAzL", JogAZSP, IPS_ALERT);
+        if (m_JogALT != 0)
+            endAxisJog(m_JogALT, "MAlU", "MAlD", JogALTSP, IPS_ALERT);
+        finishJogIfIdle();
+        return;
+    }
+
+    struct Axis
+    {
+        int &active;
+        const char *cmdPos;
+        const char *cmdNeg;
+        INDI::PropertySwitch &jogSP;
+        const char *name;
+        double &lastPosition;
+        double min;
+        double max;
+        double decel;
+    };
+
+    // Without a position the soft limits can't be watched: stop.
+    const auto lastTime = m_JogPositionTime;
+    const double lastAZ = m_JogLastAZ, lastALT = m_JogLastALT;
+    if (!readJogPosition())
+    {
+        LOG_ERROR("Jog stopped: the position could not be read.");
+        if (m_JogAZ != 0)
+            endAxisJog(m_JogAZ, "MAzR", "MAzL", JogAZSP, IPS_ALERT);
+        if (m_JogALT != 0)
+            endAxisJog(m_JogALT, "MAlU", "MAlD", JogALTSP, IPS_ALERT);
+        finishJogIfIdle();
+        return;
+    }
+    const double elapsed = std::chrono::duration<double>(m_JogPositionTime - lastTime).count();
+
+    Axis axes[] =
+    {
+        {
+            m_JogAZ, "MAzR", "MAzL", JogAZSP, "azimuth", m_JogLastAZ,
+            AzSoftLimitsNP[AZ_LIMIT_MIN].getValue(), AzSoftLimitsNP[AZ_LIMIT_MAX].getValue(),
+            AzMotorNP[AZ_DECEL].getValue() / AzMotorNP[AZ_STEPS_PER_DEG].getValue()
+        },
+        {
+            m_JogALT, "MAlU", "MAlD", JogALTSP, "altitude", m_JogLastALT,
+            AltSoftLimitsNP[ALT_LIMIT_MIN].getValue(), AltSoftLimitsNP[ALT_LIMIT_MAX].getValue(),
+            AltMotorNP[ALT_DECEL].getValue() / AltMotorNP[ALT_STEPS_PER_DEG].getValue()
+        }
+    };
+    const double previous[] = {lastAZ, lastALT};
+    for (size_t i = 0; i < 2; i++)
+    {
+        Axis &axis = axes[i];
+        if (axis.active == 0)
+            continue;
+
+        // Stop when the axis, released now, would end beyond a soft limit: at its measured speed it runs on for
+        // JOG_LOOKAHEAD_S and then brakes over speed^2 / (2 * deceleration), with the device's deceleration
+        // (AzDec, AlDe, in steps/s^2) and steps per degree. The speed, not the jog direction, tells which way it
+        // moves, so a jog back from beyond a limit still runs.
+        if (elapsed > 0)
+        {
+            const double speed = (axis.lastPosition - previous[i]) / elapsed;
+            const double braking = speed * std::fabs(speed) / (2 * axis.decel);
+            const double ahead = axis.lastPosition + speed * JOG_LOOKAHEAD_S + braking;
+            if ((speed > 0 && ahead > axis.max) || (speed < 0 && ahead < axis.min))
+            {
+                LOGF_WARN("Jog stopped at %.2f°: the %s soft limit (%.2f°) is near.", axis.lastPosition, axis.name,
+                          speed > 0 ? axis.max : axis.min);
+                endAxisJog(axis.active, axis.cmdPos, axis.cmdNeg, axis.jogSP, IPS_ALERT);
+                continue;
+            }
+        }
+        char cmd[32] = {0};
+        char res[DRIVER_LEN] = {0};
+        snprintf(cmd, sizeof(cmd), "%s:1", axis.active > 0 ? axis.cmdPos : axis.cmdNeg);
+        if (!sendCommand(cmd, res) || strncmp(res, "ok", 2) != 0)
+        {
+            // E.g. "error: Hard Limit": the device stopped this axis.
+            LOGF_ERROR("Jog stopped: %s", res);
+            endAxisJog(axis.active, axis.cmdPos, axis.cmdNeg, axis.jogSP, IPS_ALERT);
+        }
+    }
+    finishJogIfIdle();
+}
+
+bool MLAstroRPA::readJogPosition()
+{
+    char res[DRIVER_LEN] = {0};
+    double az = 0, alt = 0;
+    if (!sendCommand("?", res))
+        return false;
+    const char *mpos = strstr(res, "Mpos:");
+    if (!mpos || sscanf(mpos + 5, "%lf,%lf", &az, &alt) != 2)
+        return false;
+    parseTelemetry(res);
+    m_JogLastAZ = az;
+    m_JogLastALT = alt;
+    m_JogPositionTime = std::chrono::steady_clock::now();
     return true;
+}
+
+void MLAstroRPA::clearJog()
+{
+    m_JogAZ = 0;
+    m_JogALT = 0;
+    m_JogTimer.stop();
+}
+
+void MLAstroRPA::finishJogIfIdle()
+{
+    if (isJogging())
+        return;
+
+    m_JogTimer.stop();
+    if (!m_InJogMode || !isConnected())
+        return;
+
+    // Relative moves (corrections, Manual Adjustment) need relative mode again.
+    char res[DRIVER_LEN] = {0};
+    if (sendCommand("JoRe:1", res) && strncmp(res, "ok", 2) == 0)
+        m_InJogMode = false;
+    else
+        LOGF_WARN("Could not switch back to relative mode: %s", res);
 }
 
 /////////////////////////////////////////////////////////////////////////////

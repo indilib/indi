@@ -75,10 +75,12 @@ install(TARGETS indi_camelot_rotator RUNTIME DESTINATION bin)
 
 # ############### Falcon V2 Rotator ################
 SET(falconv2_SRC
-    pegasus_falconv2.cpp)
+    pegasus_falconv2.cpp
+    ${CMAKE_SOURCE_DIR}/drivers/auxiliary/pegasus_wifi.cpp)
 
 add_executable(indi_falconv2_rotator ${falconv2_SRC})
 target_link_libraries(indi_falconv2_rotator indidriver)
+target_include_directories(indi_falconv2_rotator PRIVATE ${CMAKE_SOURCE_DIR}/drivers/auxiliary)
 install(TARGETS indi_falconv2_rotator RUNTIME DESTINATION bin)
 
 # ############### Wanderer Rotator Lite ################
@@ -141,3 +143,11 @@ SET(planewave_rotator_SRC
 add_executable(indi_planewave_rotator ${planewave_rotator_SRC})
 target_link_libraries(indi_planewave_rotator indidriver ${HTTPLIB_LIBRARY})
 install(TARGETS indi_planewave_rotator RUNTIME DESTINATION bin)
+
+# ############### CheapoCAA ################
+SET(cheapocaa_SRC
+    cheapocaa.cpp)
+
+add_executable(indi_cheapocaa ${cheapocaa_SRC})
+target_link_libraries(indi_cheapocaa indidriver ${HTTPLIB_LIBRARY})
+install(TARGETS indi_cheapocaa RUNTIME DESTINATION bin)

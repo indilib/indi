@@ -30,6 +30,7 @@
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <system_error>
 
 #include "utils.h"

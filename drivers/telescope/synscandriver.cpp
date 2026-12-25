@@ -39,7 +39,7 @@ constexpr uint16_t SynscanDriver::SIM_SLEW_RATE[];
 
 SynscanDriver::SynscanDriver(): GI(this)
 {
-    setVersion(2, 0);
+    setVersion(2, 2);
 
     m_MountInfo.push_back("--");
     m_MountInfo.push_back("--");
@@ -236,6 +236,17 @@ bool SynscanDriver::Handshake()
 
 bool SynscanDriver::ISNewNumber(const char * dev, const char * name, double values[], char * names[], int n)
 {
+    // A pulse takes over the axis and stops it at its end, and a mount that stopped while parking counts as parked.
+    if (dev && !strcmp(dev, getDeviceName()) && TrackState == SCOPE_PARKING &&
+            (GuideNSNP.isNameMatch(name) || GuideWENP.isNameMatch(name)))
+    {
+        LOG_WARN("Cannot guide while parking.");
+        auto &guide = GuideNSNP.isNameMatch(name) ? GuideNSNP : GuideWENP;
+        guide.setState(IPS_ALERT);
+        guide.apply();
+        return true;
+    }
+
     // Check guider interface
     if (GI::processNumber(dev, name, values, names, n))
         return true;
@@ -716,6 +727,18 @@ bool SynscanDriver::Park()
     fs_sexa(AltStr, parkAlt, 2, 3600);
     LOGF_DEBUG("Parking to Az (%s) Alt (%s)...", AzStr, AltStr);
 
+    // End running guide pulses now: at their timeout they would stop the axis on its way to the park position.
+    if (m_GuideNSTID)
+    {
+        IERmTimer(m_GuideNSTID);
+        guideTimeoutCallbackNS();
+    }
+    if (m_GuideWETID)
+    {
+        IERmTimer(m_GuideWETID);
+        guideTimeoutCallbackWE();
+    }
+
     if (GotoAzAlt(parkAZ, parkAlt))
     {
         TrackState = SCOPE_PARKING;
@@ -744,7 +767,7 @@ bool SynscanDriver::SetCurrentPark()
         return false;
 
     uint32_t n1 = 0, n2 = 0;
-    sscanf(res, "%ux,%ux#", &n1, &n2);
+    sscanf(res, "%x,%x#", &n1, &n2);
     double az  = static_cast<double>(n1) / 0x100000000 * 360.0;
     double al  = static_cast<double>(n2) / 0x100000000 * 360.0;
     al = rangeDec(al);

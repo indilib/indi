@@ -38,6 +38,8 @@ std::unique_ptr<DragonLAIR> dragonlair(new DragonLAIR());
 
 DragonLAIR::DragonLAIR()
 {
+    setVersion(1, 1);
+
     SetDomeCapability(DOME_CAN_ABORT | DOME_CAN_PARK);
 }
 
@@ -83,12 +85,16 @@ bool DragonLAIR::initProperties()
 
 void DragonLAIR::ISGetProperties(const char *dev)
 {
+    // Load the config for the first client only, so another client connecting does not revert changes.
+    const bool firstClient = !isInitializationComplete();
+
     INDI::Dome::ISGetProperties(dev);
 
     defineProperty(IPAddressTP);
     defineProperty(DiscoverSwitchSP);
 
-    loadConfig(IPAddressTP);
+    if (firstClient)
+        loadConfig(IPAddressTP);
 }
 
 bool DragonLAIR::ISSnoopDevice(XMLEle *root)
@@ -328,7 +334,8 @@ void DragonLAIR::updateStatus()
             SafetySensorLP.apply();
 
             bool isRoofFullyClosed = j["roof"]["isRoofFullyClosed"];
-            bool isRoofFullyOpen = j["roof"]["isRoofFullyOpen"];
+            // Firmware 6.20.0 and later send isRoofFullyOpened. Older firmware sends isRoofFullyOpen.
+            bool isRoofFullyOpen = j["roof"].value("isRoofFullyOpened", j["roof"].value("isRoofFullyOpen", false));
 
             LimitSwitchLP[0].setState(isRoofFullyOpen ? IPS_OK : IPS_BUSY);
             LimitSwitchLP[1].setState(isRoofFullyClosed ? IPS_OK : IPS_BUSY);
