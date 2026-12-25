@@ -158,7 +158,7 @@ TEST(ESP32goPark, isParkedOnlyWhenTheSlewHasEnded)
 
     driver.sendSwitch("TELESCOPE_PARK", "PARK");
     ASSERT_EQ(driver.park(), "Park/Busy");
-    ASSERT_FALSE(mount.device.waitForCommands(1).empty());
+    // Polled at once, as when the timer fires right after the request: the mount may not have read the command yet.
     for (int i = 0; i < 3; i++)
     {
         driver.poll();

@@ -409,7 +409,7 @@
         </device>
         <device label="ESP32go" manufacturer="DIY">
             <driver name="LX200 ESP32go">indi_lx200_esp32go</driver>
-            <version>1.2</version>
+            <version>1.3</version>
         </device>
         <device label="MX-HD Telescope" manufacturer="GOTO INC">
            <driver name="MX-HD Telescope">indi_mxhd_telescope</driver>
