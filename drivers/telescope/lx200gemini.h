@@ -28,6 +28,8 @@
 
 #include "lx200generic.h"
 
+#include <chrono>
+
 class LX200Gemini : public LX200Generic
 {
 public:
@@ -267,9 +269,18 @@ private:
     void setTrackState(INDI::Telescope::TelescopeStatus state);
     void updateParkingState();
     void updateMovementState();
+    void updateTrackState(MovementState movementState);
     MovementState getMovementState();
+    // Neither slewing, centering nor stalled
+    static bool isStationary(MovementState movementState);
     ParkingState getParkingState();
 
     ParkingState priorParkingState = PARK_IN_PROGRESS;
 
+    void resetNoMovement();
+    // The mount was told to track because it reported no movement during a slew
+    bool trackingRequested { false };
+    // Since when the mount has reported nothing but no movement during a slew, or since it was told to track.
+    // Not set while it moves.
+    std::chrono::steady_clock::time_point noMovementSince {};
 };

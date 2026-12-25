@@ -68,7 +68,6 @@ class GeminiUnderTest : public LX200Gemini
         using LX200Gemini::ReadScopeStatus;
 };
 
-// The disabled tests are expected to fail until the driver is fixed.
 class LX200GeminiSlew : public ::testing::Test
 {
     protected:
@@ -178,7 +177,7 @@ TEST_F(LX200GeminiSlew, EndsTracking)
 }
 
 // The mount starts to move between the first and the second answer.
-TEST_F(LX200GeminiSlew, DISABLED_IsNotEndedBeforeTheMountMoves)
+TEST_F(LX200GeminiSlew, IsNotEndedBeforeTheMountMoves)
 {
     startSlew();
     setMovements("NSS");
@@ -194,7 +193,7 @@ TEST_F(LX200GeminiSlew, DISABLED_IsNotEndedBeforeTheMountMoves)
 }
 
 // Only answers in a row confirm each other, also across slews.
-TEST_F(LX200GeminiSlew, DISABLED_IsNotEndedBySeparateReportsOfNoMovement)
+TEST_F(LX200GeminiSlew, IsNotEndedBySeparateReportsOfNoMovement)
 {
     startSlew();
     setMovements("NSN");
@@ -216,7 +215,7 @@ TEST_F(LX200GeminiSlew, DISABLED_IsNotEndedBySeparateReportsOfNoMovement)
 }
 
 // The polling period is configurable: the time without movement counts, not the number of polls.
-TEST_F(LX200GeminiSlew, DISABLED_DoesNotDependOnThePollingPeriod)
+TEST_F(LX200GeminiSlew, DoesNotDependOnThePollingPeriod)
 {
     startSlew();
     setMovements(std::string(30, 'N'));
@@ -233,7 +232,7 @@ TEST_F(LX200GeminiSlew, DISABLED_DoesNotDependOnThePollingPeriod)
 }
 
 // A mount that ends the slew without tracking is told to track, once. The slew ends when it confirms.
-TEST_F(LX200GeminiSlew, DISABLED_EndsWithoutTracking)
+TEST_F(LX200GeminiSlew, EndsWithoutTracking)
 {
     startSlew();
     setMovements("S", 'N');
@@ -250,7 +249,7 @@ TEST_F(LX200GeminiSlew, DISABLED_EndsWithoutTracking)
 }
 
 // The mount starts to move only after the driver told it to track.
-TEST_F(LX200GeminiSlew, DISABLED_StartsLate)
+TEST_F(LX200GeminiSlew, StartsLate)
 {
     startSlew();
     setMovements("", 'N');
@@ -270,7 +269,7 @@ TEST_F(LX200GeminiSlew, DISABLED_StartsLate)
 }
 
 // A mount that never tracks is reported as idle in the end, and the next slew starts afresh.
-TEST_F(LX200GeminiSlew, DISABLED_GivesUpWaitingForTracking)
+TEST_F(LX200GeminiSlew, GivesUpWaitingForTracking)
 {
     startSlew();
     setMovements("", 'N');
@@ -292,7 +291,7 @@ TEST_F(LX200GeminiSlew, DISABLED_GivesUpWaitingForTracking)
 }
 
 // A stalled mount is neither slewing nor may it be told to track.
-TEST_F(LX200GeminiSlew, DISABLED_Stalls)
+TEST_F(LX200GeminiSlew, Stalls)
 {
     startSlew();
     setMovements("S!!");
