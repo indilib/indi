@@ -536,6 +536,20 @@ std::string formatTimezone(double hoursEast)
     return buf;
 }
 
+std::string formatRefractionTemperature(double celsius)
+{
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%+05.1fdegC", celsius);
+    return buf;
+}
+
+std::string formatRefractionPressure(double millibars)
+{
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%07.2fmb", millibars);
+    return buf;
+}
+
 std::string formatVelocity(double arcsecPerSec)
 {
     char buf[64];

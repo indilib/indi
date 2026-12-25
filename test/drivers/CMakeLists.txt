@@ -30,6 +30,18 @@ TARGET_LINK_LIBRARIES(test_guide_simulator
 
 ADD_TEST(test_guide_simulator test_guide_simulator)
 
+ADD_EXECUTABLE(test_stream_recording
+    test_stream_recording.cpp
+)
+
+TARGET_LINK_LIBRARIES(test_stream_recording
+    indidriver
+    ${GTEST_BOTH_LIBRARIES}
+    ${CMAKE_THREAD_LIBS_INIT}
+)
+
+ADD_TEST(test_stream_recording test_stream_recording)
+
 # LX200 connection check (ACK) against fake devices on pseudo terminals (openpty).
 IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ADD_EXECUTABLE(test_lx200_connection
@@ -57,6 +69,16 @@ TARGET_LINK_LIBRARIES(test_telescope_simulator
     ${CMAKE_THREAD_LIBS_INIT}
 )
 ADD_TEST(test_telescope_simulator test_telescope_simulator)
+
+ADD_EXECUTABLE(test_telescope_parking
+    test_telescope_parking.cpp
+)
+TARGET_LINK_LIBRARIES(test_telescope_parking
+    indidriver
+    ${GTEST_BOTH_LIBRARIES}
+    ${CMAKE_THREAD_LIBS_INIT}
+)
+ADD_TEST(test_telescope_parking test_telescope_parking)
 
 ADD_EXECUTABLE(test_first_client_config
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/focuser/focus_simulator.cpp"
@@ -129,6 +151,25 @@ TARGET_LINK_LIBRARIES(test_lx200_onstep
     ${CMAKE_THREAD_LIBS_INIT}
 )
 ADD_TEST(test_lx200_onstep test_lx200_onstep)
+
+# When mount drivers report the end of a park, against fake mounts on pseudo terminals.
+IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    ADD_EXECUTABLE(test_mount_park_completion
+        ${LX200GENERIC_SOURCES}
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/mxhd_serial.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/mxhd_telescope.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/synscandriver.cpp"
+        test_mount_park_completion.cpp
+    )
+    TARGET_COMPILE_DEFINITIONS(test_mount_park_completion PRIVATE -D_XOPEN_SOURCE=600 -D_POSIX_C_SOURCE=200809L)
+    TARGET_LINK_LIBRARIES(test_mount_park_completion
+        indidriver
+        util
+        ${GTEST_BOTH_LIBRARIES}
+        ${CMAKE_THREAD_LIBS_INIT}
+    )
+    ADD_TEST(test_mount_park_completion test_mount_park_completion)
+ENDIF()
 
 # The Pegasus NYX-101 driver lives in indi_lx200generic as well.
 ADD_EXECUTABLE(test_lx200_pegasus_nyx101
@@ -276,6 +317,19 @@ TARGET_LINK_LIBRARIES(test_pegasus_upb
 )
 ADD_TEST(test_pegasus_upb test_pegasus_upb)
 
+# Pegasus Ultimate Powerbox v3 against a fake UPBv3 on a pseudo terminal (openpty).
+ADD_EXECUTABLE(test_pegasus_upb3
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/power/pegasus_upb3.cpp"
+    test_pegasus_upb3.cpp
+)
+TARGET_LINK_LIBRARIES(test_pegasus_upb3
+    indidriver
+    util
+    ${GTEST_BOTH_LIBRARIES}
+    ${CMAKE_THREAD_LIBS_INIT}
+)
+ADD_TEST(test_pegasus_upb3 test_pegasus_upb3)
+
 ADD_EXECUTABLE(test_alpaca_telescope
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/indi_alpaca_telescope.cpp"
     test_alpaca_telescope.cpp
@@ -342,6 +396,18 @@ TARGET_LINK_LIBRARIES(test_avalon_upas
     ${CMAKE_THREAD_LIBS_INIT}
 )
 ADD_TEST(test_avalon_upas test_avalon_upas)
+
+ADD_EXECUTABLE(test_mlastro_rpa
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/auxiliary/mlastro_rpa.cpp"
+    test_mlastro_rpa.cpp
+)
+TARGET_LINK_LIBRARIES(test_mlastro_rpa
+    indidriver
+    util
+    ${GTEST_BOTH_LIBRARIES}
+    ${CMAKE_THREAD_LIBS_INIT}
+)
+ADD_TEST(test_mlastro_rpa test_mlastro_rpa)
 
 # The EFA test emulates the RTS/CTS lines on a pseudo terminal through Linux ioctl calls.
 IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -443,11 +509,13 @@ ADD_EXECUTABLE(test_atcs
     test_atcs_align.cpp
     test_atcs_settings_file.cpp
     test_atcs_atcp.cpp
+    test_atcs_weather.cpp
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_format.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_session.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_settings_file.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_transport.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_atcp.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_weather.cpp"
 )
 TARGET_INCLUDE_DIRECTORIES(test_atcs PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope"
@@ -470,6 +538,7 @@ ADD_EXECUTABLE(test_atcs_driver
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_session.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_settings_file.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_transport.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/atcl_weather.cpp"
 )
 TARGET_INCLUDE_DIRECTORIES(test_atcs_driver PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope"

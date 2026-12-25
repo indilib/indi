@@ -25,6 +25,7 @@
 #include <cstring>
 #include <chrono>
 #include <thread>
+#include <vector>
 
 namespace INDI
 {
@@ -534,18 +535,28 @@ bool PowerInterface::SetAutoDewEnabled(size_t port, bool enabled)
 
 bool PowerInterface::CyclePower()
 {
-    // Default implementation: cycle all power ports
-    bool success = true;
+    // Default implementation: cycle the power ports that are on. Ports that are off must stay off.
+    std::vector<size_t> activePorts;
     for (size_t i = 0; i < PowerChannelsSP.size(); ++i)
     {
-        if (!SetPowerPort(i, false)) // Turn off
+        if (PowerChannelsSP[i].getState() == ISS_ON)
+            activePorts.push_back(i);
+    }
+    if (activePorts.empty())
+        return true;
+
+    bool success = true;
+    for (const size_t port : activePorts)
+    {
+        if (!SetPowerPort(port, false)) // Turn off
             success = false;
     }
     // Small delay to ensure power off
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
-    for (size_t i = 0; i < PowerChannelsSP.size(); ++i)
+    // Also turn on a port that failed to turn off: it may be off although the request was reported as failed.
+    for (const size_t port : activePorts)
     {
-        if (!SetPowerPort(i, true)) // Turn on
+        if (!SetPowerPort(port, true)) // Turn on
             success = false;
     }
     return success;

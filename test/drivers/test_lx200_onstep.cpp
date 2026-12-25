@@ -86,6 +86,33 @@ class FakeOnStep
             return m_Gotos;
         }
 
+        int homeRequests()
+        {
+            std::lock_guard<std::mutex> lock(m_Mutex);
+            return m_HomeRequests;
+        }
+
+        // Waits (at most 1 s) until n home requests have arrived. The driver sends :hC# without waiting for a reply
+        // and flushes the line before its next command; on a pseudo terminal that flush can drop :hC# before this
+        // fake has read it, while on a real mount the next poll comes long after the bytes went out.
+        bool waitForHomeRequests(int n)
+        {
+            for (int i = 0; i < 200; i++)
+            {
+                if (homeRequests() >= n)
+                    return true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            return false;
+        }
+
+        // The rate commands (:R0# to :R9#) received, in order.
+        std::vector<std::string> rateCommands()
+        {
+            std::lock_guard<std::mutex> lock(m_Mutex);
+            return m_RateCommands;
+        }
+
         // Leave the next n :GU# requests unanswered, as a real controller sometimes does right after :MS#.
         void dropStatusReplies(int n)
         {
@@ -156,6 +183,16 @@ class FakeOnStep
                 }
                 else if (command == ":Q#")
                     answer = "";
+                else if (std::regex_match(command, std::regex(":R[0-9]#")))
+                {
+                    // Set the move rate: OnStep sends no reply
+                    m_RateCommands.push_back(command);
+                }
+                else if (command == ":hC#")
+                {
+                    // Move to home: OnStep sends no reply
+                    m_HomeRequests++;
+                }
                 else if (command == ":GX90#")
                     answer = "0.50#";
                 else if (command == ":GX96#")
@@ -182,6 +219,8 @@ class FakeOnStep
         std::string m_RA {"17:57:13"};
         std::string m_DEC {"+51*29:19"};
         int m_Gotos {0};
+        int m_HomeRequests {0};
+        std::vector<std::string> m_RateCommands;
         int m_DropStatusReplies {0};
 };
 
@@ -227,6 +266,44 @@ class OnStepUnderTest : public LX200_OnStep
         {
             m_ParkTimeoutSeconds = seconds;
         }
+
+        // Send "Go Home" the way a client does it.
+        bool requestHome()
+        {
+            ISState states[1] = {ISS_ON};
+            char go_name[] = "GO";
+            char *names[1] = {go_name};
+            return ISNewSwitch(getDeviceName(), "TELESCOPE_HOME", states, names, 1);
+        }
+
+        // Press Abort the way a client does it.
+        bool requestAbort()
+        {
+            ISState states[1] = {ISS_ON};
+            char abort_name[] = "ABORT";
+            char *names[1] = {abort_name};
+            return ISNewSwitch(getDeviceName(), "TELESCOPE_ABORT_MOTION", states, names, 1);
+        }
+
+        // Choose a slew rate (element "0" to "9") the way a client does it.
+        bool requestSlewRate(const std::string &rate)
+        {
+            ISState states[1] = {ISS_ON};
+            std::vector<char> rateName(rate.begin(), rate.end());
+            rateName.push_back('\0');
+            char *names[1] = {rateName.data()};
+            return ISNewSwitch(getDeviceName(), "TELESCOPE_SLEW_RATE", states, names, 1);
+        }
+
+        int slewRateIndex()
+        {
+            return SlewRateSP.findOnSwitchIndex();
+        }
+
+        void setHomeTimeoutSeconds(int seconds)
+        {
+            m_HomeTimeoutSeconds = seconds;
+        }
 };
 
 // Captures what the driver publishes on stdout and returns the states of the EQUATORIAL_EOD_COORD updates.
@@ -256,6 +333,11 @@ class PublishedStates
         std::vector<std::string> parkStates()
         {
             return states("setSwitchVector", "TELESCOPE_PARK");
+        }
+
+        std::vector<std::string> homeStates()
+        {
+            return states("setSwitchVector", "TELESCOPE_HOME");
         }
 
     private:
@@ -615,6 +697,182 @@ TEST(LX200OnStepTest, idleWithoutGotoErrorIsNotAnError)
         for (const auto &state : states)
             EXPECT_NE(state, "Alert") << "An idle mount without a goto was reported as failed";
     }
+}
+
+// OnStep :GU# during "Go Home", read once a second from an MLAstro One with OnStepX 10.27p: tracking before it, moving
+// home ('h', and 'N' as no goto is running), one status just before arriving (neither 'h' nor 'H'), then at home
+// ('H' = at home, 'N' = not slewing, 'n' = not tracking).
+const char *STATUS_X_TRACKING    = "NpaEW150";
+const char *STATUS_X_HOMING      = "nNphgaEo150";
+const char *STATUS_X_NEARLY_HOME = "nNpeaEW150";
+const char *STATUS_X_AT_HOME     = "nNpeHaEo150";
+
+// "Go Home" must stay busy while the mount moves and end once OnStep reports it at home. Before this, TELESCOPE_HOME
+// stayed busy forever and clients showed the home move as running after the mount had arrived.
+TEST(LX200OnStepTest, homeEndsWhenOnStepReportsAtHome)
+{
+    FakeOnStep mount;
+    ASSERT_GE(mount.driverFD(), 0);
+    mount.setStatus(STATUS_X_TRACKING, "08:30:44", "+75*00:01");
+    OnStepUnderTest driver(mount.driverFD());
+
+    ASSERT_TRUE(driver.poll());
+
+    PublishedStates published;
+    ASSERT_TRUE(driver.requestHome());
+    ASSERT_TRUE(mount.waitForHomeRequests(1));
+    // The first poll after :hC# may not show the move yet
+    ASSERT_TRUE(driver.poll());
+    mount.setStatus(STATUS_X_HOMING, "09:10:00", "+82*00:00");
+    ASSERT_TRUE(driver.poll());
+    mount.setStatus(STATUS_X_NEARLY_HOME, "09:50:00", "+89*59:00");
+    ASSERT_TRUE(driver.poll());
+    std::vector<std::string> whileMoving = published.homeStates();
+
+    EXPECT_EQ(mount.homeRequests(), 1);
+    ASSERT_FALSE(whileMoving.empty());
+    for (const auto &state : whileMoving)
+        EXPECT_EQ(state, "Busy") << "The home move ended before OnStep reported the mount at home";
+
+    PublishedStates atHome;
+    mount.setStatus(STATUS_X_AT_HOME, "09:50:42", "+90*00:00");
+    ASSERT_TRUE(driver.poll());
+    std::vector<std::string> states = atHome.homeStates();
+
+    ASSERT_FALSE(states.empty()) << "The end of the home move was never published";
+    EXPECT_EQ(states.back(), "Ok");
+
+    // Later polls at home don't publish it again
+    PublishedStates later;
+    ASSERT_TRUE(driver.poll());
+    EXPECT_TRUE(later.homeStates().empty());
+}
+
+// Abort during a home move stops the mount (:Q#) and ends the home move with an error instead of leaving it busy.
+TEST(LX200OnStepTest, abortedHomeIsReported)
+{
+    FakeOnStep mount;
+    ASSERT_GE(mount.driverFD(), 0);
+    mount.setStatus(STATUS_X_TRACKING, "08:30:44", "+75*00:01");
+    OnStepUnderTest driver(mount.driverFD());
+
+    ASSERT_TRUE(driver.poll());
+
+    PublishedStates published;
+    ASSERT_TRUE(driver.requestHome());
+    ASSERT_TRUE(mount.waitForHomeRequests(1));
+    mount.setStatus(STATUS_X_HOMING, "09:10:00", "+82*00:00");
+    ASSERT_TRUE(driver.poll());
+    ASSERT_TRUE(driver.requestAbort());
+    std::vector<std::string> states = published.homeStates();
+
+    ASSERT_FALSE(states.empty());
+    EXPECT_EQ(states.back(), "Alert");
+}
+
+// A controller that never reports the mount at home must not leave the home move running forever.
+TEST(LX200OnStepTest, homeWithoutAtHomeStatusTimesOut)
+{
+    FakeOnStep mount;
+    ASSERT_GE(mount.driverFD(), 0);
+    mount.setStatus(STATUS_X_TRACKING, "08:30:44", "+75*00:01");
+    OnStepUnderTest driver(mount.driverFD());
+    driver.setHomeTimeoutSeconds(1);
+
+    ASSERT_TRUE(driver.poll());
+
+    PublishedStates published;
+    ASSERT_TRUE(driver.requestHome());
+    ASSERT_TRUE(mount.waitForHomeRequests(1));
+    ASSERT_TRUE(driver.poll());
+    std::vector<std::string> beforeTimeout = published.homeStates();
+
+    PublishedStates afterTimeout;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+    ASSERT_TRUE(driver.poll());
+    std::vector<std::string> states = afterTimeout.homeStates();
+
+    ASSERT_FALSE(beforeTimeout.empty());
+    for (const auto &state : beforeTimeout)
+        EXPECT_EQ(state, "Busy") << "The home move ended before the timeout";
+    ASSERT_FALSE(states.empty()) << "The home move was never ended";
+    EXPECT_EQ(states.back(), "Alert");
+}
+
+// The slew rate switch saved in the driver's configuration file (INDICONFIG), "" if none is saved.
+std::string savedSlewRate()
+{
+    const char *configFile = getenv("INDICONFIG");
+    FILE *fp = configFile ? fopen(configFile, "r") : nullptr;
+    if (!fp)
+        return "";
+    std::string text;
+    char chunk[4096];
+    size_t n;
+    while ((n = fread(chunk, 1, sizeof(chunk), fp)) > 0)
+        text.append(chunk, n);
+    fclose(fp);
+
+    std::smatch vector;
+    if (!std::regex_search(text, vector, std::regex("name=['\"]TELESCOPE_SLEW_RATE['\"][^>]*>([\\s\\S]*?)</newSwitchVector>")))
+        return "";
+    const std::string body = vector[1];
+    std::smatch on;
+    if (!std::regex_search(body, on, std::regex("<oneSwitch name=['\"](\\w+)['\"]>\\s*On\\s*</oneSwitch>")))
+        return "";
+    return on[1];
+}
+
+void removeSavedConfiguration()
+{
+    if (const char *configFile = getenv("INDICONFIG"))
+    {
+        std::remove(configFile);
+        std::remove((std::string(configFile) + ".default").c_str());
+    }
+}
+
+// A slew rate chosen by the user must be saved right away, so the next session restores it. Before this it was only
+// saved with an explicit "Save configuration", and every new session started again at the saved (or default) 8x.
+TEST(LX200OnStepTest, chosenSlewRateIsSaved)
+{
+    removeSavedConfiguration();
+    FakeOnStep mount;
+    ASSERT_GE(mount.driverFD(), 0);
+    OnStepUnderTest driver(mount.driverFD());
+    ASSERT_EQ(savedSlewRate(), "");
+
+    {
+        PublishedStates quiet;
+        ASSERT_TRUE(driver.requestSlewRate("9"));
+    }
+    // Let the fake controller read the command
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+    EXPECT_EQ(mount.rateCommands(), (std::vector<std::string> {":R9#"}));
+    EXPECT_EQ(savedSlewRate(), "9") << "The chosen slew rate (Max) was not saved";
+    removeSavedConfiguration();
+}
+
+// A rate that only changes in the OnStep status (e.g. set on the hand controller) is shown, but not saved: the
+// saved rate is the one the user chose in a client.
+TEST(LX200OnStepTest, slewRateFromStatusIsNotSaved)
+{
+    removeSavedConfiguration();
+    FakeOnStep mount;
+    ASSERT_GE(mount.driverFD(), 0);
+    // Rate digit '9' (Max), second to last: read from an MLAstro One with OnStepX 10.27p
+    mount.setStatus("nNpeHaEo190", "10:05:00", "+90*00:00");
+    OnStepUnderTest driver(mount.driverFD());
+
+    {
+        PublishedStates quiet;
+        ASSERT_TRUE(driver.poll());
+    }
+
+    EXPECT_EQ(driver.slewRateIndex(), 9);
+    EXPECT_EQ(savedSlewRate(), "") << "A rate reported by the controller was saved";
+    EXPECT_TRUE(mount.rateCommands().empty());
 }
 
 int main(int argc, char **argv)

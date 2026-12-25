@@ -25,6 +25,7 @@
 #include <pty.h>
 #endif
 #include <string>
+#include <utility>
 #include <sys/select.h>
 #include <termios.h>
 #include <thread>
@@ -33,6 +34,7 @@
 
 #include "indilogger.h"
 #include "lilxml.h"
+#include "drivers/telescope/atcl_format.h"
 #include "drivers/telescope/atcl_steps.h"
 #include "drivers/telescope/atcs_driver.h"
 
@@ -141,6 +143,13 @@ class FakeATCS
             m_Commands.clear();
         }
 
+        /* The next command with this mnemonic is answered with NACK and is not stored. */
+        void rejectMnemonic(const std::string &mnemonic)
+        {
+            std::lock_guard<std::mutex> lock(m_Mutex);
+            m_Reject = mnemonic;
+        }
+
     private:
         static void makeRaw(int fd)
         {
@@ -215,9 +224,11 @@ class FakeATCS
 
             std::string data;
             bool isData = false;
+            bool reject = false;
             {
                 std::lock_guard<std::mutex> lock(m_Mutex);
                 m_Commands.push_back({mnemonic, param});
+                reject = !m_Reject.empty() && mnemonic == m_Reject;
                 if (mnemonic == "QEps")
                     m_Sequenced = true;
                 else if (mnemonic == "MSpe")
@@ -233,7 +244,11 @@ class FakeATCS
                 else if (mnemonic == "MSsy")
                     m_StepsY = param;
 
-                if (mnemonic == "QGps")
+                if (reject)
+                {
+                    /* A refused command is not stored, so a getter does not echo a setter that was NACK'd. */
+                }
+                else if (mnemonic == "QGps")
                     data = "No", isData = true;
                 else if (mnemonic == "HGfv")
                     data = "4.00.103", isData = true;
@@ -265,9 +280,33 @@ class FakeATCS
                     data = m_StepsX, isData = true;
                 else if (mnemonic == "MGsy")
                     data = m_StepsY, isData = true;
+                else
+                {
+                    /* Pointing getters are plain numbers. A setter's text is what its getter returns. */
+                    for (int i = 0; i < atcl::kSetupFieldCount; ++i)
+                    {
+                        const atcl::SetupField &field = atcl::kSetupFields[i];
+                        if (std::strcmp(field.property, "ATCS_POINTING_TERMS") != 0)
+                            continue;
+                        if (mnemonic == field.setMnem)
+                            m_PointingValue[i] = param;
+                        if (mnemonic == field.getMnem)
+                        {
+                            data = m_PointingValue[i].empty() ? "0" : m_PointingValue[i];
+                            isData = true;
+                            break;
+                        }
+                    }
+                }
             }
 
-            if (isData)
+            if (reject)
+            {
+                const unsigned char nack = 0xA5;
+                if (write(m_Master, &nack, 1) < 0)
+                    return;
+            }
+            else if (isData)
             {
                 std::string reply = data;
                 if (echo != 0)
@@ -298,6 +337,9 @@ class FakeATCS
         /* Comma thousands, the shape MGsx uses in a Maestro settings file. */
         std::string m_StepsX {"48,384,000"};
         std::string m_StepsY {"48,384,000"};
+        /* Empty until a pointing setter stores the text its getter should return. */
+        std::string m_PointingValue[atcl::kSetupFieldCount];
+        std::string m_Reject;
         std::vector<AtclCommand> m_Commands;
 };
 
@@ -464,6 +506,55 @@ void armSetup(ATCSUnderTest &driver)
     char on[] = "ARM";
     char *names[2] = {off, on};
     ISNewSwitch(driver.getDeviceName(), "ATCS_SETUP_ARM", states, names, 2);
+}
+
+void setPointingTerms(ATCSUnderTest &driver, const std::vector<std::pair<const char *, double>> &terms)
+{
+    double values[32];
+    char storage[32][8];
+    char *names[32];
+    const int n = static_cast<int>(terms.size());
+    for (int i = 0; i < n; ++i)
+    {
+        values[i] = terms[i].second;
+        std::snprintf(storage[i], sizeof(storage[i]), "%s", terms[i].first);
+        names[i] = storage[i];
+    }
+    ISNewNumber(driver.getDeviceName(), "ATCS_POINTING_TERMS", values, names, n);
+}
+
+std::string commandParam(const std::vector<AtclCommand> &commands, const char *mnemonic)
+{
+    for (const auto &command : commands)
+    {
+        if (command.mnemonic == mnemonic)
+            return command.param;
+    }
+    return {};
+}
+
+std::string pointingFile()
+{
+    return "/tmp/test_atcs_driver_" + std::to_string(getpid()) + "_pointing.txt";
+}
+
+void setPointingPath(ATCSUnderTest &driver, const std::string &path)
+{
+    std::vector<char> text(path.begin(), path.end());
+    text.push_back('\0');
+    char element[] = "PATH";
+    char *texts[1] = {text.data()};
+    char *names[1] = {element};
+    ISNewText(driver.getDeviceName(), "ATCS_POINTING_FILE", texts, names, 1);
+}
+
+void loadPointingFile(ATCSUnderTest &driver)
+{
+    ISState states[2] = {ISS_OFF, ISS_ON};
+    char save[] = "SAVE";
+    char load[] = "LOAD";
+    char *names[2] = {save, load};
+    ISNewSwitch(driver.getDeviceName(), "ATCS_POINTING_FILE_ACTION", states, names, 2);
 }
 
 } // namespace
@@ -1125,6 +1216,627 @@ TEST(ATCSDriverTest, propertyLabelsFitTheClient)
     EXPECT_EQ(setupOrder[3], "ATCS_MOTOR_VALUES");
     EXPECT_STREQ(driver.getSwitch("ATCS_HOME_CONFIRM")[1].getLabel(), "I am at the telescope");
     EXPECT_STREQ(driver.getSwitch("ATCS_ALIGNMENT_ACTIONS")[3].getLabel(), "Align from starting position");
+    EXPECT_STREQ(driver.getSwitch("ATCS_REFRACTION_SOURCE").getLabel(), "Refraction Source");
+    EXPECT_STREQ(driver.getSwitch("ATCS_REFRACTION_SOURCE").getGroupName(), "Pointing");
+    EXPECT_EQ(driver.getSwitch("ATCS_REFRACTION_SOURCE").findOnSwitchIndex(), 0);
+    EXPECT_STREQ(driver.getSwitch("ATCS_WEATHER_PRESSURE_TYPE").getLabel(), "Weather Pressure");
+    EXPECT_STREQ(driver.getSwitch("ATCS_WEATHER_PRESSURE_TYPE").getGroupName(), "Pointing");
+    EXPECT_EQ(driver.getSwitch("ATCS_WEATHER_PRESSURE_TYPE").findOnSwitchIndex(), 0);
+    EXPECT_STREQ(driver.getSwitch("ATCS_WEATHER_PRESSURE_TYPE")[0].getName(), "ATCS_PRESSURE_STATION");
+    EXPECT_STREQ(driver.getSwitch("ATCS_WEATHER_PRESSURE_TYPE")[0].getLabel(), "Station (Local)");
+    EXPECT_STREQ(driver.getSwitch("ATCS_WEATHER_PRESSURE_TYPE")[1].getName(), "ATCS_PRESSURE_SEALEVEL");
+    EXPECT_STREQ(driver.getSwitch("ATCS_WEATHER_PRESSURE_TYPE")[1].getLabel(), "Sea-Level (QNH)");
+}
+
+void setWeatherStation(ATCSUnderTest &driver, const char *station)
+{
+    char element[] = "ACTIVE_WEATHER";
+    char text[MAXINDINAME];
+    std::snprintf(text, sizeof(text), "%s", station);
+    char *texts[1] = {text};
+    char *names[1] = {element};
+    driver.ISNewText(driver.getDeviceName(), "ACTIVE_DEVICES", texts, names, 1);
+}
+
+void setRefractionSource(ATCSUnderTest &driver, bool automatic)
+{
+    ISState states[2] = {automatic ? ISS_OFF : ISS_ON, automatic ? ISS_ON : ISS_OFF};
+    char manual[] = "MANUAL";
+    char weather[] = "WEATHER";
+    char *names[2] = {manual, weather};
+    driver.ISNewSwitch(driver.getDeviceName(), "ATCS_REFRACTION_SOURCE", states, names, 2);
+}
+
+void setWeatherPressure(ATCSUnderTest &driver, bool seaLevel)
+{
+    ISState states[2] = {seaLevel ? ISS_OFF : ISS_ON, seaLevel ? ISS_ON : ISS_OFF};
+    char station[] = "ATCS_PRESSURE_STATION";
+    char sea[] = "ATCS_PRESSURE_SEALEVEL";
+    char *names[2] = {station, sea};
+    driver.ISNewSwitch(driver.getDeviceName(), "ATCS_WEATHER_PRESSURE_TYPE", states, names, 2);
+}
+
+void setSiteElevation(ATCSUnderTest &driver, double meters)
+{
+    double values[1] = {meters};
+    char elev[] = "ELEV";
+    char *names[1] = {elev};
+    driver.ISNewNumber(driver.getDeviceName(), "GEOGRAPHIC_COORD", values, names, 1);
+}
+
+// Snooped WEATHER_PARAMETERS. Temperature is °C and pressure is hPa, which is the
+// millibar unit PSrp stores. Element shapes follow INDI::Weather.
+TEST(ATCSDriverTest, weatherRefractionSnoopWritesWhenAutoAndIdle)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    EXPECT_EQ(publishedText(driver, "ACTIVE_DEVICES", "ACTIVE_WEATHER"), "");
+    EXPECT_EQ(driver.getSwitch("ATCS_REFRACTION_SOURCE").findOnSwitchIndex(), 0);
+    mount.clear();
+
+    setWeatherStation(driver, "WeatherFlow");
+    EXPECT_EQ(publishedText(driver, "ACTIVE_DEVICES", "ACTIVE_WEATHER"), "WeatherFlow");
+    EXPECT_EQ(publishedText(driver, "ACTIVE_DEVICES", "ACTIVE_GPS"), "");
+    ASSERT_TRUE(deliverSnoop(driver,
+                             "<setNumberVector device='WeatherFlow' name='WEATHER_PARAMETERS' state='Ok'>"
+                             "<oneNumber name='WEATHER_TEMPERATURE'>12.4</oneNumber>"
+                             "<oneNumber name='WEATHER_PRESSURE'>902.90</oneNumber>"
+                             "</setNumberVector>"));
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSrt"), 0);
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSrp"), 0);
+
+    setRefractionSource(driver, true);
+    const std::vector<AtclCommand> wrote = matching(mount.commands(), {"PSrt", "PSrp"});
+    ASSERT_EQ(wrote.size(), 2u) << describe(mount.commands());
+    EXPECT_EQ(wrote[0].mnemonic, "PSrt");
+    EXPECT_EQ(wrote[0].param, "+12.4degC");
+    EXPECT_EQ(wrote[1].mnemonic, "PSrp");
+    EXPECT_EQ(wrote[1].param, "0902.90mb");
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_REFRACTION_SET", "TEMPERATURE"), 12.4);
+    EXPECT_NEAR(publishedNumber(driver, "ATCS_REFRACTION_SET", "PRESSURE"), 902.90, 1e-9);
+
+    mount.clear();
+    ASSERT_TRUE(deliverSnoop(driver,
+                             "<setNumberVector device='WeatherFlow' name='WEATHER_PARAMETERS' state='Ok'>"
+                             "<oneNumber name='WEATHER_TEMPERATURE'>20.0</oneNumber>"
+                             "<oneNumber name='WEATHER_PRESSURE'>980</oneNumber>"
+                             "</setNumberVector>"));
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSrt"), 0);
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSrp"), 0);
+
+    FakeATCS alertMount;
+    ASSERT_FALSE(alertMount.port().empty());
+    ATCSUnderTest alerted;
+    ASSERT_TRUE(alerted.connectTo(alertMount.port()));
+    alertMount.clear();
+    setWeatherStation(alerted, "WeatherFlow");
+    setRefractionSource(alerted, true);
+    ASSERT_TRUE(deliverSnoop(alerted,
+                             "<setNumberVector device='WeatherFlow' name='WEATHER_PARAMETERS' state='Alert'>"
+                             "<oneNumber name='WEATHER_TEMPERATURE'>12.4</oneNumber>"
+                             "<oneNumber name='WEATHER_PRESSURE'>902.90</oneNumber>"
+                             "</setNumberVector>"));
+    EXPECT_EQ(countMnemonic(alertMount.commands(), "PSrt"), 0);
+    EXPECT_EQ(countMnemonic(alertMount.commands(), "PSrp"), 0);
+
+    FakeATCS rangeMount;
+    ASSERT_FALSE(rangeMount.port().empty());
+    ATCSUnderTest ranged;
+    ASSERT_TRUE(ranged.connectTo(rangeMount.port()));
+    rangeMount.clear();
+    setWeatherStation(ranged, "WeatherFlow");
+    setRefractionSource(ranged, true);
+    ASSERT_TRUE(deliverSnoop(ranged,
+                             "<setNumberVector device='WeatherFlow' name='WEATHER_PARAMETERS' state='Ok'>"
+                             "<oneNumber name='WEATHER_TEMPERATURE'>15.0</oneNumber>"
+                             "<oneNumber name='WEATHER_PRESSURE'>50</oneNumber>"
+                             "</setNumberVector>"));
+    const std::vector<AtclCommand> tempOnly = matching(rangeMount.commands(), {"PSrt", "PSrp"});
+    ASSERT_EQ(tempOnly.size(), 1u) << describe(rangeMount.commands());
+    EXPECT_EQ(tempOnly[0].mnemonic, "PSrt");
+    EXPECT_EQ(tempOnly[0].param, "+15.0degC");
+
+    FakeATCS baroMount;
+    ASSERT_FALSE(baroMount.port().empty());
+    ATCSUnderTest baro;
+    ASSERT_TRUE(baro.connectTo(baroMount.port()));
+    baroMount.clear();
+    setWeatherStation(baro, "Vantage");
+    setRefractionSource(baro, true);
+    ASSERT_TRUE(deliverSnoop(baro,
+                             "<setNumberVector device='Vantage' name='WEATHER_PARAMETERS' state='Ok'>"
+                             "<oneNumber name='WEATHER_TEMPERATURE'>10.0</oneNumber>"
+                             "<oneNumber name='WEATHER_BAROMETER'>1013.25</oneNumber>"
+                             "</setNumberVector>"));
+    const std::vector<AtclCommand> baroWrote = matching(baroMount.commands(), {"PSrt", "PSrp"});
+    ASSERT_EQ(baroWrote.size(), 2u) << describe(baroMount.commands());
+    EXPECT_EQ(baroWrote[0].param, "+10.0degC");
+    EXPECT_EQ(baroWrote[1].param, "1013.25mb");
+
+    FakeATCS movingMount;
+    ASSERT_FALSE(movingMount.port().empty());
+    ATCSUnderTest moving;
+    ASSERT_TRUE(moving.connectTo(movingMount.port()));
+    moving.TrackState = INDI::Telescope::SCOPE_SLEWING;
+    movingMount.clear();
+    setWeatherStation(moving, "WeatherFlow");
+    setRefractionSource(moving, true);
+    ASSERT_TRUE(deliverSnoop(moving,
+                             "<setNumberVector device='WeatherFlow' name='WEATHER_PARAMETERS' state='Ok'>"
+                             "<oneNumber name='WEATHER_TEMPERATURE'>12.4</oneNumber>"
+                             "<oneNumber name='WEATHER_PRESSURE'>902.90</oneNumber>"
+                             "</setNumberVector>"));
+    EXPECT_EQ(countMnemonic(movingMount.commands(), "PSrt"), 0) << describe(movingMount.commands());
+    EXPECT_EQ(countMnemonic(movingMount.commands(), "PSrp"), 0) << describe(movingMount.commands());
+
+    moving.TrackState = INDI::Telescope::SCOPE_IDLE;
+    ASSERT_TRUE(deliverSnoop(moving,
+                             "<setNumberVector device='WeatherFlow' name='WEATHER_PARAMETERS' state='Ok'>"
+                             "<oneNumber name='WEATHER_TEMPERATURE'>12.4</oneNumber>"
+                             "<oneNumber name='WEATHER_PRESSURE'>902.90</oneNumber>"
+                             "</setNumberVector>"));
+    const std::vector<AtclCommand> afterStop = matching(movingMount.commands(), {"PSrt", "PSrp"});
+    ASSERT_EQ(afterStop.size(), 2u) << describe(movingMount.commands());
+    EXPECT_EQ(afterStop[0].param, "+12.4degC");
+    EXPECT_EQ(afterStop[1].param, "0902.90mb");
+}
+
+// WeatherInterface defines WEATHER_PARAMETERS as Ok at 0 before the first reading.
+// That defNumberVector must not send 0 °C or start the 5-minute hold.
+TEST(ATCSDriverTest, weatherDefinitionDoesNotSendZeroCelsius)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    setWeatherStation(driver, "WeatherFlow");
+    setRefractionSource(driver, true);
+    mount.clear();
+
+    ASSERT_TRUE(deliverSnoop(driver,
+                             "<defNumberVector device='WeatherFlow' name='WEATHER_PARAMETERS' label='Parameters' "
+                             "group='Main Control' state='Ok' perm='ro' timeout='60' timestamp='2026-12-22T00:00:00'>"
+                             "<defNumber name='WEATHER_TEMPERATURE' label='Temperature (C)' format='%4.2f' "
+                             "min='-50' max='80' step='0'>0</defNumber>"
+                             "<defNumber name='WEATHER_PRESSURE' label='Pressure (hPa)' format='%4.2f' "
+                             "min='0' max='1500' step='0'>0</defNumber>"
+                             "</defNumberVector>"));
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSrt"), 0) << describe(mount.commands());
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSrp"), 0) << describe(mount.commands());
+
+    ASSERT_TRUE(deliverSnoop(driver,
+                             "<setNumberVector device='WeatherFlow' name='WEATHER_PARAMETERS' state='Ok'>"
+                             "<oneNumber name='WEATHER_TEMPERATURE'>18.0</oneNumber>"
+                             "<oneNumber name='WEATHER_PRESSURE'>902.9</oneNumber>"
+                             "</setNumberVector>"));
+    const std::vector<AtclCommand> wrote = matching(mount.commands(), {"PSrt", "PSrp"});
+    ASSERT_EQ(wrote.size(), 2u) << describe(mount.commands());
+    EXPECT_EQ(wrote[0].mnemonic, "PSrt");
+    EXPECT_EQ(wrote[0].param, "+18.0degC");
+    EXPECT_EQ(wrote[1].mnemonic, "PSrp");
+    EXPECT_EQ(wrote[1].param, "0902.90mb");
+}
+
+// A Busy setNumberVector can still be all zeros. It must not send 0 °C or
+// start the 5-minute hold that would hide the Ok reading which follows.
+TEST(ATCSDriverTest, weatherBusyZeroDoesNotHideTheReading)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    setWeatherStation(driver, "WeatherFlow");
+    setRefractionSource(driver, true);
+    mount.clear();
+
+    ASSERT_TRUE(deliverSnoop(driver,
+                             "<setNumberVector device='WeatherFlow' name='WEATHER_PARAMETERS' state='Busy'>"
+                             "<oneNumber name='WEATHER_TEMPERATURE'>0</oneNumber>"
+                             "<oneNumber name='WEATHER_PRESSURE'>0</oneNumber>"
+                             "</setNumberVector>"));
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSrt"), 0) << describe(mount.commands());
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSrp"), 0) << describe(mount.commands());
+
+    ASSERT_TRUE(deliverSnoop(driver,
+                             "<setNumberVector device='WeatherFlow' name='WEATHER_PARAMETERS' state='Ok'>"
+                             "<oneNumber name='WEATHER_TEMPERATURE'>18.0</oneNumber>"
+                             "<oneNumber name='WEATHER_PRESSURE'>902.9</oneNumber>"
+                             "</setNumberVector>"));
+    const std::vector<AtclCommand> wrote = matching(mount.commands(), {"PSrt", "PSrp"});
+    ASSERT_EQ(wrote.size(), 2u) << describe(mount.commands());
+    EXPECT_EQ(wrote[0].mnemonic, "PSrt");
+    EXPECT_EQ(wrote[0].param, "+18.0degC");
+    EXPECT_EQ(wrote[1].mnemonic, "PSrp");
+    EXPECT_EQ(wrote[1].param, "0902.90mb");
+}
+
+// Disconnecting the weather driver deletes its properties. The cached sample
+// must not be written when Auto is selected afterwards.
+TEST(ATCSDriverTest, weatherDeleteDoesNotSendStaleReading)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    setWeatherStation(driver, "WeatherFlow");
+    mount.clear();
+
+    const char *sample =
+        "<setNumberVector device='WeatherFlow' name='WEATHER_PARAMETERS' state='Ok'>"
+        "<oneNumber name='WEATHER_TEMPERATURE'>18.0</oneNumber>"
+        "<oneNumber name='WEATHER_PRESSURE'>902.9</oneNumber>"
+        "</setNumberVector>";
+    ASSERT_TRUE(deliverSnoop(driver, sample));
+    ASSERT_TRUE(deliverSnoop(driver, "<delProperty device='WeatherFlow' name='WEATHER_PARAMETERS'/>"));
+    setRefractionSource(driver, true);
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSrt"), 0) << describe(mount.commands());
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSrp"), 0) << describe(mount.commands());
+
+    ASSERT_TRUE(deliverSnoop(driver, sample));
+    const std::vector<AtclCommand> wrote = matching(mount.commands(), {"PSrt", "PSrp"});
+    ASSERT_EQ(wrote.size(), 2u) << describe(mount.commands());
+    EXPECT_EQ(wrote[0].param, "+18.0degC");
+    EXPECT_EQ(wrote[1].param, "0902.90mb");
+
+    FakeATCS allMount;
+    ASSERT_FALSE(allMount.port().empty());
+    ATCSUnderTest allDriver;
+    ASSERT_TRUE(allDriver.connectTo(allMount.port()));
+    setWeatherStation(allDriver, "WeatherFlow");
+    allMount.clear();
+    ASSERT_TRUE(deliverSnoop(allDriver, sample));
+    ASSERT_TRUE(deliverSnoop(allDriver, "<delProperty device='WeatherFlow'/>"));
+    setRefractionSource(allDriver, true);
+    EXPECT_EQ(countMnemonic(allMount.commands(), "PSrt"), 0) << describe(allMount.commands());
+    EXPECT_EQ(countMnemonic(allMount.commands(), "PSrp"), 0) << describe(allMount.commands());
+
+    FakeATCS keptMount;
+    ASSERT_FALSE(keptMount.port().empty());
+    ATCSUnderTest kept;
+    ASSERT_TRUE(kept.connectTo(keptMount.port()));
+    setWeatherStation(kept, "WeatherFlow");
+    keptMount.clear();
+    ASSERT_TRUE(deliverSnoop(kept, sample));
+    ASSERT_TRUE(deliverSnoop(kept, "<delProperty device='WeatherFlow' name='WEATHER_STATUS'/>"));
+    setRefractionSource(kept, true);
+    const std::vector<AtclCommand> keptWrote = matching(keptMount.commands(), {"PSrt", "PSrp"});
+    ASSERT_EQ(keptWrote.size(), 2u) << describe(keptMount.commands());
+    EXPECT_EQ(keptWrote[0].param, "+18.0degC");
+    EXPECT_EQ(keptWrote[1].param, "0902.90mb");
+}
+
+// The last sent sample survives in the driver. A new controller after reconnect
+// must receive that same reading again, not wait for the deadband.
+TEST(ATCSDriverTest, weatherRefractionResendsAfterReconnect)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    setWeatherStation(driver, "WeatherFlow");
+    setRefractionSource(driver, true);
+    mount.clear();
+
+    const char *sample =
+        "<setNumberVector device='WeatherFlow' name='WEATHER_PARAMETERS' state='Ok'>"
+        "<oneNumber name='WEATHER_TEMPERATURE'>18.0</oneNumber>"
+        "<oneNumber name='WEATHER_PRESSURE'>902.9</oneNumber>"
+        "</setNumberVector>";
+    ASSERT_TRUE(deliverSnoop(driver, sample));
+    ASSERT_EQ(countMnemonic(mount.commands(), "PSrt"), 1);
+    ASSERT_EQ(countMnemonic(mount.commands(), "PSrp"), 1);
+
+    mount.clear();
+    ASSERT_TRUE(deliverSnoop(driver, sample));
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSrt"), 0);
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSrp"), 0);
+
+    // The connection switch is what a client uses. Disconnect() alone leaves CONNECT on,
+    // so the next connect request is treated as already connected and skips the handshake.
+    ISState off[2] = {ISS_OFF, ISS_ON};
+    char connect[] = "CONNECT";
+    char disconnect[] = "DISCONNECT";
+    char *connectionNames[2] = {connect, disconnect};
+    driver.ISNewSwitch(driver.getDeviceName(), "CONNECTION", off, connectionNames, 2);
+    EXPECT_FALSE(driver.isConnected());
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    EXPECT_EQ(publishedText(driver, "ACTIVE_DEVICES", "ACTIVE_WEATHER"), "WeatherFlow");
+    EXPECT_EQ(driver.getSwitch("ATCS_REFRACTION_SOURCE").findOnSwitchIndex(), 1);
+    EXPECT_GE(countMnemonic(mount.commands(), "HGfv"), 1);
+    mount.clear();
+    ASSERT_TRUE(deliverSnoop(driver, sample));
+    const std::vector<AtclCommand> wrote = matching(mount.commands(), {"PSrt", "PSrp"});
+    ASSERT_EQ(wrote.size(), 2u) << describe(mount.commands());
+    EXPECT_EQ(wrote[0].param, "+18.0degC");
+    EXPECT_EQ(wrote[1].param, "0902.90mb");
+}
+
+// Sea-level pressure is converted with LocationNP elevation before PSrp.
+// 1013.25 hPa at 2000 m and a 10 °C site temperature (T0 = 296.15 K) is 800.30 mb.
+TEST(ATCSDriverTest, weatherSeaLevelPressureUsesSiteElevation)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    setSiteElevation(driver, 2000.0);
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "GEOGRAPHIC_COORD", "ELEV"), 2000.0);
+    setWeatherPressure(driver, true);
+    EXPECT_EQ(driver.getSwitch("ATCS_WEATHER_PRESSURE_TYPE").findOnSwitchIndex(), 1);
+    setWeatherStation(driver, "WeatherFlow");
+    setRefractionSource(driver, true);
+    mount.clear();
+
+    ASSERT_TRUE(deliverSnoop(driver,
+                             "<setNumberVector device='WeatherFlow' name='WEATHER_PARAMETERS' state='Ok'>"
+                             "<oneNumber name='WEATHER_TEMPERATURE'>10.0</oneNumber>"
+                             "<oneNumber name='WEATHER_PRESSURE'>1013.25</oneNumber>"
+                             "</setNumberVector>"));
+    const std::vector<AtclCommand> wrote = matching(mount.commands(), {"PSrt", "PSrp"});
+    ASSERT_EQ(wrote.size(), 2u) << describe(mount.commands());
+    EXPECT_EQ(wrote[0].param, "+10.0degC");
+    double station = 0;
+    ASSERT_TRUE(atcl::stationPressureFromSeaLevel(1013.25, publishedNumber(driver, "GEOGRAPHIC_COORD", "ELEV"), true,
+                10.0, station));
+    EXPECT_EQ(wrote[1].param, atcl::formatRefractionPressure(station));
+    EXPECT_EQ(wrote[1].param, "0800.30mb");
+    EXPECT_NEAR(publishedNumber(driver, "ATCS_REFRACTION_SET", "PRESSURE"), station, 1e-6);
+}
+
+// Pointing terms are the one writable copy of the 31 coefficients.
+TEST(ATCSDriverTest, pointingTermsAreWritableOnThePointingTab)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+
+    EXPECT_FALSE(driver.getNumber("ATCS_PM_CURRENT").isValid());
+    const auto current = driver.getNumber("ATCS_POINTING_TERMS");
+    ASSERT_TRUE(current.isValid());
+    EXPECT_EQ(current.getPermission(), IP_RW);
+    EXPECT_STREQ(current.getGroupName(), "Pointing");
+    EXPECT_STREQ(current.getLabel(), "Pointing Terms");
+    ASSERT_EQ(current.count(), 31u);
+
+    const char *elements[] = {"IX", "IY", "OY", "YX", "SH", "SA", "FS", "FF", "SX", "SY"};
+    for (const char *element : elements)
+    {
+        bool found = false;
+        for (size_t i = 0; i < current.count(); ++i)
+        {
+            if (current[i].getName() != nullptr && std::strcmp(current[i].getName(), element) == 0)
+            {
+                found = true;
+                break;
+            }
+        }
+        EXPECT_TRUE(found) << element;
+    }
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_POINTING_TERMS", "IX"), 0.0);
+    for (size_t i = 0; i < current.count(); ++i)
+    {
+        if (std::strcmp(current[i].getName(), "IX") == 0)
+        {
+            EXPECT_DOUBLE_EQ(current[i].getMin(), -10000.0);
+            EXPECT_DOUBLE_EQ(current[i].getMax(), 10000.0);
+        }
+        if (std::strcmp(current[i].getName(), "X1F") == 0)
+        {
+            EXPECT_DOUBLE_EQ(current[i].getMin(), 1.0);
+            EXPECT_DOUBLE_EQ(current[i].getMax(), 20.0);
+        }
+    }
+
+    EXPECT_STREQ(driver.getText("ATCS_POINTING_FILE").getLabel(), "Pointing File");
+    EXPECT_STREQ(driver.getText("ATCS_POINTING_FILE").getGroupName(), "Pointing");
+    EXPECT_EQ(driver.getText("ATCS_POINTING_FILE").getPermission(), IP_RW);
+    EXPECT_STREQ(driver.getSwitch("ATCS_POINTING_FILE_ACTION").getLabel(), "Pointing Params");
+    EXPECT_STREQ(driver.getSwitch("ATCS_POINTING_FILE_ACTION").getGroupName(), "Pointing");
+    EXPECT_TRUE(matching(mount.commands(), {"PSix", "PSiy", "PSff"}).empty())
+            << "Connect wrote pointing coefficients:" << describe(mount.commands());
+}
+
+TEST(ATCSDriverTest, pointingTermsWriteSendsSettersAndReadsThemBack)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    mount.clear();
+
+    setPointingTerms(driver, {{"IX", 12.5}, {"IY", -3.25}, {"FF", 1.5}});
+    const std::vector<AtclCommand> wrote = matching(mount.commands(), {"PSix", "PSiy", "PSff", "PSsx"});
+    ASSERT_EQ(wrote.size(), 3u) << describe(mount.commands());
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSix"), 1);
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSiy"), 1);
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSff"), 1);
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSsx"), 0);
+    for (const auto &command : wrote)
+    {
+        if (command.mnemonic == "PSix")
+        {
+            EXPECT_EQ(command.param, "12.5");
+        }
+        else if (command.mnemonic == "PSiy")
+        {
+            EXPECT_EQ(command.param, "-3.2");
+        }
+        else if (command.mnemonic == "PSff")
+        {
+            EXPECT_EQ(command.param, "1.5");
+        }
+    }
+    EXPECT_TRUE(readBackAfterSet(mount.commands(), "PSix", "PGix"));
+    EXPECT_TRUE(readBackAfterSet(mount.commands(), "PSiy", "PGiy"));
+    EXPECT_TRUE(readBackAfterSet(mount.commands(), "PSff", "PGff"));
+
+    EXPECT_EQ(driver.getNumber("ATCS_POINTING_TERMS").getState(), IPS_OK);
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_POINTING_TERMS", "IX"), 12.5);
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_POINTING_TERMS", "IY"), -3.2);
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_POINTING_TERMS", "FF"), 1.5);
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_POINTING_TERMS", "SX"), 0.0);
+}
+
+TEST(ATCSDriverTest, pointingTermsRejectsBeforeAnythingIsSent)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    setPointingTerms(driver, {{"IX", 12.5}});
+    ASSERT_EQ(countMnemonic(mount.commands(), "PSix"), 1);
+    mount.clear();
+
+    setPointingTerms(driver, {{"IX", 10001}});
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSix"), 0) << describe(mount.commands());
+    EXPECT_TRUE(matching(mount.commands(), {"PSix", "PSiy", "PSff", "PX1f"}).empty()) << describe(mount.commands());
+    EXPECT_EQ(driver.getNumber("ATCS_POINTING_TERMS").getState(), IPS_ALERT);
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_POINTING_TERMS", "IX"), 12.5);
+
+    mount.clear();
+    setPointingTerms(driver, {{"IX", -10001}});
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSix"), 0);
+    EXPECT_EQ(driver.getNumber("ATCS_POINTING_TERMS").getState(), IPS_ALERT);
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_POINTING_TERMS", "IX"), 12.5);
+
+    mount.clear();
+    setPointingTerms(driver, {{"X1F", 21}});
+    EXPECT_EQ(countMnemonic(mount.commands(), "PX1f"), 0);
+    EXPECT_EQ(driver.getNumber("ATCS_POINTING_TERMS").getState(), IPS_ALERT);
+
+    mount.clear();
+    setPointingTerms(driver, {{"IX", 8}, {"IY", 10001}});
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSix"), 0);
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSiy"), 0);
+    EXPECT_EQ(driver.getNumber("ATCS_POINTING_TERMS").getState(), IPS_ALERT);
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_POINTING_TERMS", "IX"), 12.5);
+
+    mount.clear();
+    setPointingTerms(driver, {{"NOPE", 1}});
+    EXPECT_TRUE(matching(mount.commands(), {"PSix", "PSiy", "PSff", "PSsx"}).empty());
+    EXPECT_EQ(driver.getNumber("ATCS_POINTING_TERMS").getState(), IPS_ALERT);
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_POINTING_TERMS", "IX"), 12.5);
+
+    driver.TrackState = INDI::Telescope::SCOPE_SLEWING;
+    mount.clear();
+    setPointingTerms(driver, {{"IX", 20}});
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSix"), 0) << describe(mount.commands());
+    EXPECT_EQ(driver.getNumber("ATCS_POINTING_TERMS").getState(), IPS_ALERT);
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_POINTING_TERMS", "IX"), 12.5);
+
+    driver.TrackState = INDI::Telescope::SCOPE_IDLE;
+    ASSERT_TRUE(driver.Disconnect());
+    mount.clear();
+    setPointingTerms(driver, {{"IX", 20}});
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSix"), 0) << describe(mount.commands());
+    EXPECT_EQ(driver.getNumber("ATCS_POINTING_TERMS").getState(), IPS_ALERT);
+}
+
+TEST(ATCSDriverTest, pointingFileLoadRefreshesPointingTerms)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_POINTING_TERMS", "FF"), 0.0);
+
+    const std::string path = pointingFile();
+    {
+        std::ofstream out(path);
+        out << "% Maestro saved settings file.\n";
+        out << "PSff+1.5 -- SetDynaCorrFF\n";
+    }
+    setPointingPath(driver, path);
+    mount.clear();
+    loadPointingFile(driver);
+
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSff"), 1) << describe(mount.commands());
+    EXPECT_EQ(driver.getSwitch("ATCS_POINTING_FILE_ACTION").getState(), IPS_OK);
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_POINTING_TERMS", "FF"), 1.5);
+    EXPECT_STREQ(driver.getText("ATCS_POINTING_FILE").getLabel(), "Pointing File");
+    EXPECT_STREQ(driver.getSwitch("ATCS_POINTING_FILE_ACTION").getLabel(), "Pointing Params");
+    std::remove(path.c_str());
+}
+
+// %.4g turns 1234.56 into 1235 and 9999.6 into 1e+04. The wire text is fixed point.
+TEST(ATCSDriverTest, pointingTermsUseFixedPointAboveOneThousand)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+
+    struct Sample
+    {
+        const char *element;
+        double value;
+        const char *mnemonic;
+        const char *wire;
+    };
+    const Sample samples[] =
+    {
+        {"IX", 123.45, "PSix", "123.5"},
+        {"IX", 1234.56, "PSix", "1234.6"},
+        {"IX", 9999.6, "PSix", "9999.6"},
+        {"X1F", 4.25, "PX1f", "4.25"},
+        {"X1M", 12.34, "PX1m", "12.3"},
+    };
+    for (const Sample &sample : samples)
+    {
+        mount.clear();
+        setPointingTerms(driver, {{sample.element, sample.value}});
+        EXPECT_EQ(commandParam(mount.commands(), sample.mnemonic), sample.wire) << sample.element;
+        EXPECT_EQ(commandParam(mount.commands(), sample.mnemonic).find('e'), std::string::npos) << sample.wire;
+        EXPECT_EQ(driver.getNumber("ATCS_POINTING_TERMS").getState(), IPS_OK) << sample.element;
+    }
+}
+
+TEST(ATCSDriverTest, pointingTermsReadBackFailureIsAlert)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    mount.rejectMnemonic("PGix");
+    mount.clear();
+
+    setPointingTerms(driver, {{"IX", 20}});
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSix"), 1) << describe(mount.commands());
+    EXPECT_EQ(commandParam(mount.commands(), "PSix"), "20.0");
+    EXPECT_GE(countMnemonic(mount.commands(), "PGix"), 1);
+    EXPECT_EQ(driver.getNumber("ATCS_POINTING_TERMS").getState(), IPS_ALERT);
+}
+
+TEST(ATCSDriverTest, pointingTermsRollsBackWhenASetterFails)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    mount.rejectMnemonic("PSiy");
+    mount.clear();
+
+    setPointingTerms(driver, {{"IX", 10}, {"IY", 4}});
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSix"), 2) << describe(mount.commands());
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSiy"), 1) << describe(mount.commands());
+    int seenSix = 0;
+    for (const auto &command : mount.commands())
+    {
+        if (command.mnemonic != "PSix")
+            continue;
+        if (seenSix == 0)
+            EXPECT_EQ(command.param, "10.0");
+        else
+            EXPECT_EQ(command.param, "0.0");
+        ++seenSix;
+    }
+    EXPECT_EQ(seenSix, 2);
+    EXPECT_EQ(driver.getNumber("ATCS_POINTING_TERMS").getState(), IPS_ALERT);
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_POINTING_TERMS", "IX"), 0.0);
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_POINTING_TERMS", "IY"), 0.0);
 }
 
 int main(int argc, char **argv)

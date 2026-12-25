@@ -30,6 +30,7 @@
 #include <cstring>
 #include <dirent.h>
 #include <limits.h>
+#include <stdlib.h>
 #include <string>
 #include <thread>
 #include <utility>

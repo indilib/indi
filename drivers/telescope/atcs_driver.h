@@ -26,6 +26,7 @@
 #include "atcl_atcp.h"
 #include "atcl_session.h"
 #include "atcl_setup.h"
+#include "atcl_weather.h"
 
 #include <inditelescope.h>
 
@@ -125,6 +126,9 @@ class ATCS : public INDI::Telescope
         bool applySetupGroup(int group, const double previous[]);
         const char *setupWriteBlocked(bool needsArm);
         void publishSetup();
+        /* ATCS_POINTING_TERMS: range-check the request, write it, and read it back. */
+        bool writePointingTerms(double values[], char *names[], int n);
+        bool readPointingTerms();
         bool readFileSetting(const std::string &getter, std::string &value);
         bool saveSettingsFile(const std::string &typed, bool pointingOnly);
         bool loadSettingsFile(const std::string &typed, bool pointingOnly);
@@ -170,6 +174,19 @@ class ATCS : public INDI::Telescope
         void completeHomeAlign();
         void completeHomeSeek();
         void finishAlignmentAction(bool ok);
+        void ensureActiveWeather();
+        const char *weatherDeviceName() const;
+        void watchWeather();
+        bool refractionFromWeather() const;
+        bool seaLevelPressure() const;
+        void resetWeatherTracking();
+        void ingestWeather(XMLEle *root);
+        void clearDeletedWeather(XMLEle *root);
+        void pushWeather();
+        void noteWeatherReject(const atcl::WeatherObservation &obs);
+        void publishRefractionUpdate(bool pressure, double mb, bool temperature, double celsius);
+        void adoptRefractionBaseline();
+        const char *refractionSetter(const char *element) const;
 
         /* What the controller held before establish() changed it, so disconnect can put it back. */
         struct FoundSettings
@@ -290,6 +307,15 @@ class ATCS : public INDI::Telescope
         double softLimits_[6] {}; /* east, west, down, up, up enabled, meridian warning */
         double pressure_ = 0;
         double temperature_ = 0;
+        atcl::WeatherObservation weatherObs_{};
+        bool weatherAttempted_ = false;
+        bool weatherHaveTemp_ = false;
+        bool weatherHavePres_ = false;
+        double weatherTemp_ = 0;
+        double weatherPres_ = 0;
+        const char *weatherNoted_ = nullptr;
+        bool weatherElevWarned_ = false;
+        std::chrono::steady_clock::time_point weatherAttemptAt_{};
         double parkAxial_[2] {};
         double homeIndex_[2] {};
         double guideRate_ = 15;
@@ -382,6 +408,8 @@ class ATCS : public INDI::Telescope
         INDI::PropertyNumber AxialNP {4};
         INDI::PropertyText PointingTP {1};
         INDI::PropertyNumber RefractionNP {2};
+        INDI::PropertySwitch RefractionSourceSP {2};
+        INDI::PropertySwitch WeatherPressureSP {2};
         INDI::PropertyText SiteTP {1};
         INDI::PropertyText TimeStatusTP {1};
         INDI::PropertySwitch GpsTimeSP {2};

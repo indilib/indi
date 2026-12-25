@@ -38,7 +38,7 @@ static std::unique_ptr<AvalonUPAS> upas(new AvalonUPAS());
 AvalonUPAS::AvalonUPAS()
     : PACInterface(this)
 {
-    setVersion(1, 3);
+    setVersion(1, 4);
     SetCapability(PAC_HAS_SPEED | PAC_CAN_REVERSE | PAC_HAS_POSITION | PAC_HAS_BACKLASH);
 }
 

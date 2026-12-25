@@ -32,7 +32,7 @@ extern std::mutex lx200CommsLock;
 
 LX200_esp32go::LX200_esp32go() : LX200Generic()
 {
-    setVersion(1, 1);
+    setVersion(1, 2);
     trackingMode   = TRACK_SIDEREAL;
 
     setLX200Capability(LX200_HAS_PULSE_GUIDING);
@@ -148,7 +148,7 @@ bool LX200_esp32go::Park()
     if(picgotoMode)
     {
         LOG_WARN("Parking is not implemented in PicGoto mode. Consider upgrading to ESP32go.");
-        return true;
+        return false;
     }
     return LX200Generic::Park();
 }
@@ -163,7 +163,7 @@ bool LX200_esp32go::ReadScopeStatus()
         mountSim();
         return true;
     }
-    
+
     bool longPoll = false;
     bool _checkTracking = false;
     longPollCounter++;
@@ -201,7 +201,8 @@ bool LX200_esp32go::ReadScopeStatus()
     }
     else if (TrackState == SCOPE_PARKING)
     {
-        if (!picgotoMode || isSlewComplete())
+        // The mount sets its parked flag (:GU#) as soon as it gets the park command, not when it has arrived.
+        if (isSlewComplete())
         {
             SetParked(true);
         }
@@ -224,7 +225,7 @@ bool LX200_esp32go::ReadScopeStatus()
     if(canGetStatus) // :GU# supported
     {
         char statusData[RBB_MAX_LEN] = {0};
-        int error_or_fail = getCommandSingleCharErrorOrLongResponse(PortFD, statusData, ":GU#",false);
+        int error_or_fail = getCommandSingleCharErrorOrLongResponse(PortFD, statusData, ":GU#", false);
         //char read_buffer[1024];
         //snprintf(read_buffer,sizeof(read_buffer),"read: %d",error_or_fail);
         //LOG_ERROR(read_buffer);
@@ -280,7 +281,7 @@ bool LX200_esp32go::ReadScopeStatus()
                 TrackModeSP.setState(IPS_OK);
                 TrackModeSP.apply();
             }
-            
+
             if(_checkTracking)
             {
                 auto wasTracking = (TrackStateSP[INDI_ENABLED].getState() == ISS_ON);
@@ -323,9 +324,9 @@ bool LX200_esp32go::ReadScopeStatus()
                     LOG_ERROR("Error reading Pier side.");
                     return false;
                 }
-                if(!strcmp(resp,"EAST"))
+                if(!strcmp(resp, "EAST"))
                     setPierSide(PIER_EAST);
-                else if (!strcmp(resp,"WEST"))
+                else if (!strcmp(resp, "WEST"))
                     setPierSide(PIER_WEST);
                 else
                     setPierSide(PIER_UNKNOWN);
@@ -354,7 +355,7 @@ bool LX200_esp32go::ReadScopeStatus()
         }
         GuideRateNP[1].setValue(pulseguiderate);
         GuideRateNP.apply();
-    }    
+    }
 
     // --- Focuser
     if(activeFocus)
@@ -368,7 +369,7 @@ bool LX200_esp32go::ReadScopeStatus()
 
 
 
-    
+
     return true;
 }
 

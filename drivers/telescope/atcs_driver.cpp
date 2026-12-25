@@ -146,6 +146,19 @@ bool isDottedQuad(const std::string &text)
     return i == text.size();
 }
 
+bool parseSnoopNumber(const char *text, double &out)
+{
+    if (text == nullptr)
+        return false;
+    while (*text == ' ' || *text == '\t')
+        ++text;
+    if (*text == '\0')
+        return false;
+    char *end = nullptr;
+    out = std::strtod(text, &end);
+    return end != text;
+}
+
 bool parsePasscode(const std::string &text, uint32_t &out)
 {
     const std::string trimmed = atcl::trim(text);
@@ -171,6 +184,19 @@ bool parsePasscode(const std::string &text, uint32_t &out)
     {
         return false;
     }
+}
+
+/* Harmonic frequencies (Px1f, Py2f, ...) are kept to 0.01. Every other pointing
+   term is kept to 0.1. Zero means the field is not one of those terms. */
+int pointingTermDecimals(const atcl::SetupField &field)
+{
+    if (std::strcmp(field.property, "ATCS_POINTING_TERMS") != 0 || field.kind != atcl::SetupKind::Number)
+        return 0;
+    const char *mnem = field.getMnem;
+    if (mnem != nullptr && mnem[0] == 'P' && mnem[1] != '\0' && mnem[1] != 'G' && mnem[2] != '\0' && mnem[3] == 'f'
+            && mnem[4] == '\0')
+        return 2;
+    return 1;
 }
 
 } // namespace
@@ -276,6 +302,24 @@ bool ATCS::initProperties()
     NetGatewayTP.fill(getDeviceName(), "ATCS_NET_GATEWAY", "Gateway", CONNECTION_TAB, IP_RW, 60, IPS_IDLE);
     NetPasscodeTP[0].fill("PASSCODE", "Passcode (plain text)", "");
     NetPasscodeTP.fill(getDeviceName(), "ATCS_NET_PASSCODE", "ATCP Passcode", CONNECTION_TAB, IP_RW, 60, IPS_IDLE);
+
+    /* The base class owns ACTIVE_DEVICES (GPS and dome) on the Options tab.
+       Weather is another element of that vector. Load only that element: reloading
+       the vector would put a saved GPS name back after the blank above. */
+    ensureActiveWeather();
+
+    RefractionSourceSP[0].fill("MANUAL", "Manual", ISS_ON);
+    RefractionSourceSP[1].fill("WEATHER", "Auto (Weather)", ISS_OFF);
+    RefractionSourceSP.fill(getDeviceName(), "ATCS_REFRACTION_SOURCE", "Refraction Source", atcl::kPointingTab, IP_RW,
+                            ISR_1OFMANY, 60, IPS_IDLE);
+    RefractionSourceSP.load();
+    /* Refraction needs local station pressure. Several weather drivers publish sea-level
+       pressure instead, so the driver can convert with the site elevation. */
+    WeatherPressureSP[0].fill("ATCS_PRESSURE_STATION", "Station (Local)", ISS_ON);
+    WeatherPressureSP[1].fill("ATCS_PRESSURE_SEALEVEL", "Sea-Level (QNH)", ISS_OFF);
+    WeatherPressureSP.fill(getDeviceName(), "ATCS_WEATHER_PRESSURE_TYPE", "Weather Pressure", atcl::kPointingTab, IP_RW,
+                           ISR_1OFMANY, 60, IPS_IDLE);
+    WeatherPressureSP.load();
     return true;
 }
 
@@ -328,6 +372,7 @@ void ATCS::ISGetProperties(const char *dev)
     defineProperty(TimePolicySP);
     defineProperty(LocationPolicySP);
     defineProperty(DisconnectPolicySP);
+    watchWeather();
 }
 
 bool ATCS::updateProperties()
@@ -632,12 +677,32 @@ bool ATCS::updateProperties()
             for (int i = 0; i < spec.count; ++i)
             {
                 const atcl::SetupField &field = atcl::kSetupFields[spec.begin + i];
-                /* %g prints large counts such as steps/rev as 7.56e+03. Integers are whole numbers. */
+                /* %g prints large counts such as steps/rev as 7.56e+03. Integers are whole numbers.
+                   Pointing terms use the controller's step: 0.1, or 0.01 for a harmonic frequency. */
                 const char *fmt = field.kind == atcl::SetupKind::Integer ? "%.0f" : "%g";
-                np[i].fill(field.element, field.label, fmt, field.minv, field.maxv, 0, setupValue_[spec.begin + i]);
+                double step = 0;
+                const int decimals = pointingTermDecimals(field);
+                if (decimals == 1)
+                {
+                    fmt = "%.1f";
+                    step = 0.1;
+                }
+                else if (decimals == 2)
+                {
+                    fmt = "%.2f";
+                    step = 0.01;
+                }
+                np[i].fill(field.element, field.label, fmt, field.minv, field.maxv, step,
+                           setupValue_[spec.begin + i]);
             }
             np.fill(dev, spec.property, spec.label, spec.tab, IP_RW, 60, IPS_IDLE);
             defineProperty(np);
+            /* After Refraction, still on the Pointing tab, so the tab order stays put. */
+            if (std::strcmp(spec.property, "ATCS_REFRACTION_SET") == 0)
+            {
+                defineProperty(RefractionSourceSP);
+                defineProperty(WeatherPressureSP);
+            }
             if (g == 0)
             {
                 defineProperty(DriftTrimNP);
@@ -766,6 +831,8 @@ bool ATCS::updateProperties()
         deleteProperty(RefractionNP);
         for (int g = 0; g < atcl::kSetupGroupCount; ++g)
             deleteProperty(setupProperty(g));
+        deleteProperty(RefractionSourceSP);
+        deleteProperty(WeatherPressureSP);
         for (int c = 0; c < atcl::kChoiceCount; ++c)
             deleteProperty(choiceProperty(c));
         deleteProperty(SetupArmSP);
@@ -821,6 +888,8 @@ bool ATCS::saveConfigItems(FILE *fp)
     TimePolicySP.save(fp);
     LocationPolicySP.save(fp);
     DisconnectPolicySP.save(fp);
+    RefractionSourceSP.save(fp);
+    WeatherPressureSP.save(fp);
     PointingFileTP.save(fp);
     SettingsFileTP.save(fp);
     NetPasscodeTP.save(fp);
@@ -1333,8 +1402,20 @@ std::string formatSetupValue(const atcl::SetupField &field, double value)
             std::snprintf(buf, sizeof(buf), "%.4fdeg/sec2", value / 3600.0);
             return buf;
         case atcl::SetupKind::Number:
-            std::snprintf(buf, sizeof(buf), "%.4g", value);
+        {
+            if (std::strcmp(field.setMnem, "PSrt") == 0)
+                return atcl::formatRefractionTemperature(value);
+            if (std::strcmp(field.setMnem, "PSrp") == 0)
+                return atcl::formatRefractionPressure(value);
+            /* %.4g keeps four significant digits, so 1234.56 becomes 1235 and 9999.6
+               becomes 1e+04. Pointing terms are fixed point at the catalog step. */
+            const int decimals = pointingTermDecimals(field);
+            if (decimals > 0)
+                std::snprintf(buf, sizeof(buf), "%.*f", decimals, value);
+            else
+                std::snprintf(buf, sizeof(buf), "%.4g", value);
             return buf;
+        }
     }
     return {};
 }
@@ -1361,6 +1442,16 @@ double parseSetupValue(const atcl::SetupField &field, const std::string &text)
     if (auto n = atcl::parseNumber(text))
         return *n;
     return 0.0;
+}
+
+int pointingTermsGroup()
+{
+    for (int g = 0; g < atcl::kSetupGroupCount; ++g)
+    {
+        if (std::strcmp(atcl::kSetupGroups[g].property, "ATCS_POINTING_TERMS") == 0)
+            return g;
+    }
+    return -1;
 }
 
 } // namespace
@@ -1455,6 +1546,116 @@ bool ATCS::applySetupGroup(int group, const double previous[])
     }
     for (int j = 0; j < nsent; ++j)
         setupValue_[spec.begin + sent[j]] = np[sent[j]].getValue();
+    return true;
+}
+
+bool ATCS::readPointingTerms()
+{
+    const int group = pointingTermsGroup();
+    if (group < 0)
+        return false;
+    const atcl::SetupGroup &spec = atcl::kSetupGroups[group];
+    bool ok = true;
+    for (int i = 0; i < spec.count; ++i)
+    {
+        const int index = spec.begin + i;
+        std::string text;
+        if (!readText(atcl::kSetupFields[index].getMnem, text))
+        {
+            LOGF_ERROR("Pointing term %s could not be read back.", atcl::kSetupFields[index].element);
+            ok = false;
+            continue;
+        }
+        setupValue_[index] = parseSetupValue(atcl::kSetupFields[index], text);
+    }
+    return ok;
+}
+
+bool ATCS::writePointingTerms(double values[], char *names[], int n)
+{
+    if (!propsDefined_ || !isConnected())
+    {
+        LOG_ERROR("Pointing terms were not written. The driver is not connected to the controller.");
+        if (propsDefined_)
+        {
+            PointingTermsNP.setState(IPS_ALERT);
+            PointingTermsNP.apply();
+        }
+        return false;
+    }
+    if (const char *why = setupWriteBlocked(false))
+    {
+        PointingTermsNP.setState(IPS_ALERT);
+        PointingTermsNP.apply();
+        LOGF_ERROR("Pointing terms were not written. %s", why);
+        return false;
+    }
+    const int group = pointingTermsGroup();
+    if (group < 0 || n <= 0)
+    {
+        PointingTermsNP.setState(IPS_ALERT);
+        PointingTermsNP.apply();
+        LOG_ERROR("Pointing terms were not written. No terms were in the request.");
+        return false;
+    }
+    const atcl::SetupGroup &spec = atcl::kSetupGroups[group];
+    for (int i = 0; i < n; ++i)
+    {
+        if (names[i] == nullptr)
+        {
+            PointingTermsNP.setState(IPS_ALERT);
+            PointingTermsNP.apply();
+            LOG_ERROR("Pointing terms were not written. A term name was missing.");
+            return false;
+        }
+        const atcl::SetupField *field = nullptr;
+        for (int e = 0; e < spec.count; ++e)
+        {
+            if (std::strcmp(atcl::kSetupFields[spec.begin + e].element, names[i]) == 0)
+            {
+                field = &atcl::kSetupFields[spec.begin + e];
+                break;
+            }
+        }
+        if (field == nullptr)
+        {
+            PointingTermsNP.setState(IPS_ALERT);
+            PointingTermsNP.apply();
+            LOGF_ERROR("Pointing term %s was rejected. ATCS_POINTING_TERMS has no such element. Nothing was sent.",
+                       names[i]);
+            return false;
+        }
+        if (!std::isfinite(values[i]) || values[i] < field->minv || values[i] > field->maxv)
+        {
+            PointingTermsNP.setState(IPS_ALERT);
+            PointingTermsNP.apply();
+            LOGF_ERROR("Pointing term %s was rejected. It must be from %g to %g. Nothing was sent.",
+                       field->element, field->minv, field->maxv);
+            return false;
+        }
+    }
+
+    double previous[64] {};
+    for (int i = 0; i < spec.count; ++i)
+        previous[i] = PointingTermsNP[i].getValue();
+    PointingTermsNP.update(values, names, n);
+    if (!applySetupGroup(group, previous))
+    {
+        for (int i = 0; i < spec.count; ++i)
+            PointingTermsNP[i].setValue(previous[i]);
+        PointingTermsNP.setState(IPS_ALERT);
+        PointingTermsNP.apply();
+        LOG_ERROR("A pointing term was rejected. The previous values are restored.");
+        return false;
+    }
+    const bool readBack = readPointingTerms();
+    for (int i = 0; i < spec.count; ++i)
+        PointingTermsNP[i].setValue(setupValue_[spec.begin + i]);
+    PointingTermsNP.setState(readBack ? IPS_OK : IPS_ALERT);
+    PointingTermsNP.apply();
+    if (!readBack)
+        return false;
+    LOG_INFO("Pointing terms saved on the controller.");
     return true;
 }
 
@@ -1790,6 +1991,10 @@ bool ATCS::Handshake()
     if (tcpConnection != nullptr && getActiveConnection() == tcpConnection)
         return handshakeTcp();
 
+    /* A reconnect must send the current weather again. The previous controller
+       may not hold what this driver last wrote. */
+    resetWeatherTracking();
+    weatherObs_ = {};
     link_.reset();
     transport_ = std::make_unique<atcl::FdTransport>(PortFD);
     session_ = std::make_unique<atcl::ATCLSession>(*transport_);
@@ -1826,7 +2031,10 @@ bool ATCS::Handshake()
 bool ATCS::handshakeTcp()
 {
     /* Drop the previous link before replacing the transport it references.
-       No termios, RTS, enter byte, packet-sequence enable, or SSCN on this path. */
+       No termios, RTS, enter byte, packet-sequence enable, or SSCN on this path.
+       Same weather-state reset as the serial handshake. */
+    resetWeatherTracking();
+    weatherObs_ = {};
     link_.reset();
     session_.reset();
     internal_ = false;
@@ -2677,6 +2885,7 @@ bool ATCS::ReadScopeStatus()
     finishHomeIfDone();
     publishCoordinates();
     publishStatus();
+    pushWeather();
 
     const bool busy = TrackState == SCOPE_SLEWING || TrackState == SCOPE_PARKING || homePhase_ != HomePhase::Idle ||
                       manualNs_ || manualWe_;
@@ -3645,6 +3854,11 @@ bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char 
             INDI::PropertyNumber &np = setupProperty(g);
             if (!np.isNameMatch(name))
                 continue;
+            if (std::strcmp(atcl::kSetupGroups[g].property, "ATCS_POINTING_TERMS") == 0)
+            {
+                writePointingTerms(values, names, n);
+                return true;
+            }
             if (const char *why = setupWriteBlocked(std::strcmp(atcl::kSetupGroups[g].tab, atcl::kSetupTab) == 0))
             {
                 np.setState(IPS_ALERT);
@@ -3789,6 +4003,8 @@ bool ATCS::ISNewNumber(const char *dev, const char *name, double values[], char 
                 publishStagedNote();
             np.setState(stepsRejected ? IPS_ALERT : IPS_OK);
             np.apply();
+            if (std::strcmp(atcl::kSetupGroups[g].property, "ATCS_REFRACTION_SET") == 0)
+                adoptRefractionBaseline();
             if (!stepsChanged)
                 LOGF_INFO("%s saved on the controller.", atcl::kSetupGroups[g].label);
             return true;
@@ -4552,6 +4768,52 @@ bool ATCS::ISNewSwitch(const char *dev, const char *name, ISState *states, char 
             setPECState(on ? PEC_ON : PEC_OFF);
             return true;
         }
+        if (RefractionSourceSP.isNameMatch(name))
+        {
+            const bool was = refractionFromWeather();
+            RefractionSourceSP.update(states, names, n);
+            RefractionSourceSP.setState(IPS_OK);
+            RefractionSourceSP.apply();
+            const bool now = refractionFromWeather();
+            if (now && !was)
+            {
+                resetWeatherTracking();
+                if (!isConfigLoading())
+                    LOG_INFO("Refraction source is the weather station.");
+                pushWeather();
+            }
+            else if (!now && was && !isConfigLoading())
+                LOG_INFO("Refraction source is manual.");
+            return true;
+        }
+        if (WeatherPressureSP.isNameMatch(name))
+        {
+            const bool wasSea = seaLevelPressure();
+            WeatherPressureSP.update(states, names, n);
+            WeatherPressureSP.setState(IPS_OK);
+            WeatherPressureSP.apply();
+            if (seaLevelPressure() == wasSea)
+                return true;
+            resetWeatherTracking();
+            if (!isConfigLoading())
+            {
+                if (seaLevelPressure())
+                {
+                    LOG_INFO("Weather pressure is sea-level (QNH). It is converted to station pressure.");
+                    if (LocationNP[LOCATION_ELEVATION].getValue() == 0.0)
+                    {
+                        weatherElevWarned_ = true;
+                        LOG_WARN("Sea-level pressure is selected and site elevation is 0 m. Set the site "
+                                 "elevation, or the sea-level value is used as station pressure.");
+                    }
+                }
+                else
+                    LOG_INFO("Weather pressure is local station pressure.");
+            }
+            if (refractionFromWeather())
+                pushWeather();
+            return true;
+        }
     }
     return INDI::Telescope::ISNewSwitch(dev, name, states, names, n);
 }
@@ -4641,6 +4903,17 @@ bool ATCS::writeNetworkText(INDI::PropertyText &tp, char *texts[], char *names[]
 
 bool ATCS::ISSnoopDevice(XMLEle *root)
 {
+    /* WeatherInterface defines WEATHER_PARAMETERS as Ok with every element at 0
+       before the first reading. That defNumberVector is not a sample: 0 °C would
+       be sent and the 5-minute hold would hide the real update that follows. */
+    if (root != nullptr)
+    {
+        const char *tag = tagXMLEle(root);
+        if (tag != nullptr && std::strcmp(tag, "setNumberVector") == 0)
+            ingestWeather(root);
+        else if (tag != nullptr && std::strcmp(tag, "delProperty") == 0)
+            clearDeletedWeather(root);
+    }
     /* These two properties are the GPS snoops. Ignore them so an external GPS
        cannot replace the controller clock or site. Dome park still reaches the base. */
     if (root != nullptr)
@@ -4658,6 +4931,8 @@ bool ATCS::ISNewText(const char *dev, const char *name, char *texts[], char *nam
     {
         if (ActiveDeviceTP.isNameMatch(name))
         {
+            const char *before = weatherDeviceName();
+            const std::string previous = before != nullptr ? before : "";
             ActiveDeviceTP.update(texts, names, n);
             if (ActiveDeviceTP.count() > ACTIVE_GPS)
                 ActiveDeviceTP[ACTIVE_GPS].setText("");
@@ -4668,6 +4943,16 @@ bool ATCS::ISNewText(const char *dev, const char *name, char *texts[], char *nam
                 IDSnoopDevice(ActiveDeviceTP[ACTIVE_DOME].getText(), "DOME_PARK");
                 IDSnoopDevice(ActiveDeviceTP[ACTIVE_DOME].getText(), "DOME_SHUTTER");
             }
+            const char *after = weatherDeviceName();
+            const std::string current = after != nullptr ? after : "";
+            if (previous != current)
+            {
+                weatherObs_ = {};
+                resetWeatherTracking();
+            }
+            watchWeather();
+            if (refractionFromWeather())
+                pushWeather();
             saveConfig(ActiveDeviceTP);
             return true;
         }
@@ -4716,6 +5001,279 @@ bool ATCS::ISNewText(const char *dev, const char *name, char *texts[], char *nam
         return true;
     }
     return INDI::Telescope::ISNewText(dev, name, texts, names, n);
+}
+
+void ATCS::ensureActiveWeather()
+{
+    if (ActiveDeviceTP.findWidgetByName("ACTIVE_WEATHER") != nullptr)
+        return;
+    const int index = static_cast<int>(ActiveDeviceTP.count());
+    ActiveDeviceTP.resize(static_cast<size_t>(index) + 1);
+    ActiveDeviceTP[index].fill("ACTIVE_WEATHER", "Weather", "");
+    char saved[MAXINDINAME];
+    if (IUGetConfigText(getDeviceName(), "ACTIVE_DEVICES", "ACTIVE_WEATHER", saved, sizeof(saved)) == 0)
+        ActiveDeviceTP[index].setText(saved);
+}
+
+const char *ATCS::weatherDeviceName() const
+{
+    const auto *widget = ActiveDeviceTP.findWidgetByName("ACTIVE_WEATHER");
+    if (widget == nullptr)
+        return nullptr;
+    return widget->getText();
+}
+
+void ATCS::watchWeather()
+{
+    const char *name = weatherDeviceName();
+    if (name == nullptr || name[0] == '\0')
+        return;
+    IDSnoopDevice(name, "WEATHER_PARAMETERS");
+}
+
+bool ATCS::refractionFromWeather() const
+{
+    return RefractionSourceSP.count() > 1 && RefractionSourceSP[1].getState() == ISS_ON;
+}
+
+bool ATCS::seaLevelPressure() const
+{
+    return WeatherPressureSP.count() > 1 && WeatherPressureSP[1].getState() == ISS_ON;
+}
+
+void ATCS::resetWeatherTracking()
+{
+    weatherAttempted_ = false;
+    weatherHaveTemp_ = false;
+    weatherHavePres_ = false;
+    weatherTemp_ = 0;
+    weatherPres_ = 0;
+    weatherNoted_ = nullptr;
+    weatherElevWarned_ = false;
+    weatherAttemptAt_ = {};
+}
+
+const char *ATCS::refractionSetter(const char *element) const
+{
+    for (int i = 0; i < atcl::kSetupFieldCount; ++i)
+    {
+        const atcl::SetupField &field = atcl::kSetupFields[i];
+        if (std::strcmp(field.property, "ATCS_REFRACTION_SET") == 0 && std::strcmp(field.element, element) == 0)
+            return field.setMnem;
+    }
+    return nullptr;
+}
+
+void ATCS::clearDeletedWeather(XMLEle *root)
+{
+    if (root == nullptr)
+        return;
+    const char *device = findXMLAttValu(root, "device");
+    const char *want = weatherDeviceName();
+    if (want == nullptr || want[0] == '\0' || device == nullptr || device[0] == '\0' || std::strcmp(device, want) != 0)
+        return;
+    /* No name attribute deletes every property of that device. A named
+       delProperty deletes only that property. Either one drops the sample,
+       so selecting Auto afterwards cannot send the station's last reading. */
+    XMLAtt *nameAtt = findXMLAtt(root, "name");
+    if (nameAtt != nullptr)
+    {
+        const char *name = valuXMLAtt(nameAtt);
+        if (name == nullptr || std::strcmp(name, "WEATHER_PARAMETERS") != 0)
+            return;
+    }
+    weatherObs_ = {};
+    weatherNoted_ = nullptr;
+}
+
+void ATCS::ingestWeather(XMLEle *root)
+{
+    if (root == nullptr)
+        return;
+    if (std::strcmp(findXMLAttValu(root, "name"), "WEATHER_PARAMETERS") != 0)
+        return;
+    const char *device = findXMLAttValu(root, "device");
+    const char *want = weatherDeviceName();
+    if (want == nullptr || want[0] == '\0' || device == nullptr || std::strcmp(device, want) != 0)
+        return;
+
+    std::vector<atcl::WeatherElementView> elements;
+    for (XMLEle *ep = nextXMLEle(root, 1); ep != nullptr; ep = nextXMLEle(root, 0))
+    {
+        const char *elemName = findXMLAttValu(ep, "name");
+        if (elemName == nullptr || elemName[0] == '\0')
+            continue;
+        double value = 0;
+        const bool numeric = parseSnoopNumber(pcdataXMLEle(ep), value);
+        elements.push_back({elemName, value, numeric});
+    }
+    atcl::WeatherMessage message;
+    message.state = findXMLAttValu(root, "state");
+    message.elements = elements.data();
+    message.count = static_cast<int>(elements.size());
+    weatherObs_ = atcl::readWeatherMessage(message);
+    pushWeather();
+}
+
+void ATCS::noteWeatherReject(const atcl::WeatherObservation &obs)
+{
+    if (!refractionFromWeather())
+        return;
+    const char *reasons[] = {obs.messageReject, obs.temperatureReject, obs.pressureReject};
+    for (const char *reason : reasons)
+    {
+        if (reason == nullptr)
+            continue;
+        if (std::strcmp(reason, "alert") != 0 && std::strcmp(reason, "non-finite") != 0 &&
+                std::strcmp(reason, "out-of-range") != 0 && std::strcmp(reason, "state") != 0)
+            continue;
+        if (reason == weatherNoted_)
+            return;
+        weatherNoted_ = reason;
+        LOGF_WARN("Weather update ignored (%s).", reason);
+        return;
+    }
+}
+
+void ATCS::publishRefractionUpdate(bool pressure, double mb, bool temperature, double celsius)
+{
+    if (pressure)
+    {
+        pressure_ = mb;
+        weatherHavePres_ = true;
+        weatherPres_ = mb;
+    }
+    if (temperature)
+    {
+        temperature_ = celsius;
+        weatherHaveTemp_ = true;
+        weatherTemp_ = celsius;
+    }
+    for (int i = 0; i < atcl::kSetupFieldCount; ++i)
+    {
+        const atcl::SetupField &field = atcl::kSetupFields[i];
+        if (std::strcmp(field.property, "ATCS_REFRACTION_SET") != 0)
+            continue;
+        if (pressure && std::strcmp(field.element, "PRESSURE") == 0)
+            setupValue_[i] = mb;
+        if (temperature && std::strcmp(field.element, "TEMPERATURE") == 0)
+            setupValue_[i] = celsius;
+    }
+    if (!propsDefined_)
+        return;
+    for (int i = 0; i < static_cast<int>(RefractionNP.count()); ++i)
+    {
+        if (pressure && std::strcmp(RefractionNP[i].getName(), "PRESSURE") == 0)
+            RefractionNP[i].setValue(mb);
+        if (temperature && std::strcmp(RefractionNP[i].getName(), "TEMPERATURE") == 0)
+            RefractionNP[i].setValue(celsius);
+    }
+    RefractionNP.setState(IPS_OK);
+    RefractionNP.apply();
+    for (int i = 0; i < static_cast<int>(RefractionSetNP.count()); ++i)
+    {
+        if (pressure && std::strcmp(RefractionSetNP[i].getName(), "PRESSURE") == 0)
+            RefractionSetNP[i].setValue(mb);
+        if (temperature && std::strcmp(RefractionSetNP[i].getName(), "TEMPERATURE") == 0)
+            RefractionSetNP[i].setValue(celsius);
+    }
+    if (RefractionSetNP.count() > 0)
+    {
+        RefractionSetNP.setState(IPS_OK);
+        RefractionSetNP.apply();
+    }
+}
+
+void ATCS::adoptRefractionBaseline()
+{
+    for (int i = 0; i < static_cast<int>(RefractionSetNP.count()); ++i)
+    {
+        if (std::strcmp(RefractionSetNP[i].getName(), "PRESSURE") == 0)
+        {
+            weatherHavePres_ = true;
+            weatherPres_ = RefractionSetNP[i].getValue();
+            pressure_ = weatherPres_;
+        }
+        else if (std::strcmp(RefractionSetNP[i].getName(), "TEMPERATURE") == 0)
+        {
+            weatherHaveTemp_ = true;
+            weatherTemp_ = RefractionSetNP[i].getValue();
+            temperature_ = weatherTemp_;
+        }
+    }
+    weatherAttempted_ = true;
+    weatherAttemptAt_ = std::chrono::steady_clock::now();
+}
+
+void ATCS::pushWeather()
+{
+    if (!isConnected() || !propsDefined_ || internal_ || seeking_ || (!session_ && !link_))
+        return;
+    atcl::WeatherObservation obs = weatherObs_;
+    if (seaLevelPressure())
+    {
+        const double elevation = LocationNP[LOCATION_ELEVATION].getValue();
+        const bool havePressure = obs.pressure || (obs.pressureReject != nullptr &&
+                                  std::strcmp(obs.pressureReject, "out-of-range") == 0);
+        if (havePressure && elevation == 0.0 && !weatherElevWarned_)
+        {
+            weatherElevWarned_ = true;
+            LOG_WARN("Sea-level pressure is selected and site elevation is 0 m. Set the site "
+                     "elevation, or the sea-level value is used as station pressure.");
+        }
+        if (havePressure)
+            obs = atcl::seaLevelToStationPressure(obs, elevation);
+    }
+    atcl::WeatherGate gate;
+    gate.automatic = refractionFromWeather();
+    gate.attempted = weatherAttempted_;
+    gate.secondsSinceAttempt = weatherAttempted_ ? secondsSince(weatherAttemptAt_) : 0;
+    gate.haveTemperature = weatherHaveTemp_;
+    gate.havePressure = weatherHavePres_;
+    gate.temperatureC = weatherTemp_;
+    gate.pressureMb = weatherPres_;
+    const atcl::WeatherPush push = atcl::selectWeatherPush(obs, gate);
+    if (!gate.automatic)
+        return;
+    noteWeatherReject(obs);
+    if (!push.temperature && !push.pressure)
+        return;
+    if (setupWriteBlocked(false) != nullptr)
+        return;
+
+    bool wroteTemp = false;
+    bool wrotePressure = false;
+    if (push.temperature)
+    {
+        const char *mnem = refractionSetter("TEMPERATURE");
+        wroteTemp = mnem != nullptr && execOk(mnem, atcl::formatRefractionTemperature(push.temperatureC));
+        if (!wroteTemp)
+            LOG_ERROR("Refraction temperature was rejected by the controller.");
+    }
+    if (push.pressure)
+    {
+        const char *mnem = refractionSetter("PRESSURE");
+        wrotePressure = mnem != nullptr && execOk(mnem, atcl::formatRefractionPressure(push.pressureMb));
+        if (!wrotePressure)
+            LOG_ERROR("Refraction pressure was rejected by the controller.");
+    }
+    weatherAttempted_ = true;
+    weatherAttemptAt_ = std::chrono::steady_clock::now();
+    if (!wroteTemp && !wrotePressure)
+        return;
+    publishRefractionUpdate(wrotePressure, push.pressureMb, wroteTemp, push.temperatureC);
+    if (obs.messageReject == nullptr && obs.temperatureReject == nullptr && obs.pressureReject == nullptr)
+        weatherNoted_ = nullptr;
+    const char *from = weatherDeviceName();
+    if (from == nullptr || from[0] == '\0')
+        from = "weather";
+    if (wroteTemp && wrotePressure)
+        LOGF_INFO("Refraction updated from %s: pressure %.2f mb, temperature %+.1f C.", from, push.pressureMb,
+                  push.temperatureC);
+    else if (wrotePressure)
+        LOGF_INFO("Refraction pressure updated from %s: %.2f mb.", from, push.pressureMb);
+    else
+        LOGF_INFO("Refraction temperature updated from %s: %+.1f C.", from, push.temperatureC);
 }
 
 static std::unique_ptr<ATCS> atcs(new ATCS());
