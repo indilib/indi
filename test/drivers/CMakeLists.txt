@@ -286,6 +286,22 @@ IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ADD_TEST(test_synscan_park test_synscan_park)
 ENDIF()
 
+# Celestron GPS custom tracking against a fake hand controller on a pseudo terminal (openpty).
+IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    ADD_EXECUTABLE(test_celestron_gps
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/celestrongps.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/celestrondriver.cpp"
+        test_celestron_gps.cpp
+    )
+    TARGET_LINK_LIBRARIES(test_celestron_gps
+        indidriver
+        util
+        ${GTEST_BOTH_LIBRARIES}
+        ${CMAKE_THREAD_LIBS_INIT}
+    )
+    ADD_TEST(test_celestron_gps test_celestron_gps)
+ENDIF()
+
 # Excalibur handshake against fake devices on pseudo terminals (openpty).
 IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ADD_EXECUTABLE(test_excalibur
