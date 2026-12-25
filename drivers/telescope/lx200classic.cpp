@@ -32,7 +32,7 @@ LX200Classic::LX200Classic() : LX200Generic()
 {
     MaxReticleFlashRate = 3;
 
-    setVersion(2, 2);
+    setVersion(2, 3);
 }
 
 const char *LX200Classic::getDefaultName()
@@ -158,6 +158,15 @@ bool LX200Classic::ISNewNumber(const char *dev, const char *name, double values[
         if (!strcmp(name, ObjectNoNP.name))
         {
             char object_name[256] = {0};
+
+            // Selecting an object slews to it, which must not override a park in progress.
+            if (TrackState == SCOPE_PARKING)
+            {
+                LOG_WARN("Mount is parking. Abort parking before issuing any motion/sync commands.");
+                ObjectNoNP.s = IPS_ALERT;
+                IDSetNumber(&ObjectNoNP, nullptr);
+                return false;
+            }
 
             if (selectCatalogObject(PortFD, currentCatalog, (int)values[0]) < 0)
             {
@@ -312,6 +321,15 @@ bool LX200Classic::ISNewSwitch(const char *dev, const char *name, ISState *state
         // Solar system
         if (!strcmp(name, SolarSP.name))
         {
+            // Selecting an object slews to it, which must not override a park in progress.
+            if (TrackState == SCOPE_PARKING)
+            {
+                LOG_WARN("Mount is parking. Abort parking before issuing any motion/sync commands.");
+                SolarSP.s = IPS_ALERT;
+                IDSetSwitch(&SolarSP, nullptr);
+                return false;
+            }
+
             if (IUUpdateSwitch(&SolarSP, states, names, n) < 0)
                 return false;
 
@@ -331,7 +349,13 @@ bool LX200Classic::ISNewSwitch(const char *dev, const char *name, ISState *state
             ObjectNoNP.s = IPS_OK;
             SolarSP.s    = IPS_OK;
 
-            getObjectInfo(PortFD, ObjectInfoTP.tp[0].text);
+            // The text of a property has no room for a reply: it is only as long as its current value.
+            char object_name[256] = {0};
+            if (getObjectInfo(PortFD, object_name) == 0)
+            {
+                IUSaveText(&ObjectInfoTP.tp[0], object_name);
+                IDSetText(&ObjectInfoTP, nullptr);
+            }
             IDSetNumber(&ObjectNoNP, "Object updated.");
             IDSetSwitch(&SolarSP, nullptr);
 

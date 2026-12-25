@@ -39,7 +39,7 @@ std::unique_ptr<PlaneWave> PlaneWave_mount(new PlaneWave());
 /////////////////////////////////////////////////////////////////////////////
 PlaneWave::PlaneWave()
 {
-    setVersion(0, 2);
+    setVersion(0, 3);
 
     SetTelescopeCapability(TELESCOPE_CAN_PARK    |
                            TELESCOPE_CAN_SYNC    |
@@ -751,6 +751,22 @@ bool PlaneWave::ISNewSwitch(const char *dev, const char *name, ISState *states, 
 {
     if (dev != nullptr && strcmp(dev, getDeviceName()) == 0)
     {
+        // Neither homing nor switching off a motor may override a park in progress: a mount that has stopped while
+        // parking counts as parked, wherever it stands.
+        if (TrackState == SCOPE_PARKING)
+        {
+            INDI::PropertySwitch refused[] = {Axis0MotorSP, Axis1MotorSP, FindHomeSP};
+            for (auto &sp : refused)
+            {
+                if (!sp.isNameMatch(name))
+                    continue;
+                LOG_WARN("Mount is parking. Abort parking before homing or switching a motor.");
+                sp.setState(IPS_ALERT);
+                sp.apply();
+                return true;
+            }
+        }
+
         // ── Axis 0 motor control ──────────────────────────────────────────
         if (Axis0MotorSP.isNameMatch(name))
         {

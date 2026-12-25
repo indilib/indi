@@ -79,7 +79,7 @@ LX200AstroPhysicsV2::LX200AstroPhysicsV2() : LX200Generic()
 
     majorVersion = 0;
     minorVersion = 0;
-    setVersion(1, 2);
+    setVersion(1, 3);
 }
 
 const char *LX200AstroPhysicsV2::getDefaultName()
@@ -577,6 +577,14 @@ bool LX200AstroPhysicsV2::ISNewNumber(const char *dev, const char *name, double 
     }
     if (!strcmp(name, HourangleCoordsNP.name))
     {
+        // A goto or sync must not override a park in progress. The park carries on.
+        if (TrackState == SCOPE_PARKING)
+        {
+            LOG_WARN("Mount is parking. Abort parking before issuing any motion/sync commands.");
+            HourangleCoordsNP.s = IPS_ALERT;
+            IDSetNumber(&HourangleCoordsNP, nullptr);
+            return false;
+        }
 
         if (IUUpdateNumber(&HourangleCoordsNP, values, names, n) < 0)
             return false;
@@ -956,7 +964,10 @@ bool LX200AstroPhysicsV2::ISNewSwitch(const char *dev, const char *name, ISState
     if (strcmp(name, HomeAndReSyncSP.name) == 0)
     {
         IUResetSwitch(&HomeAndReSyncSP);
-        apHomeAndSync(PortFD);
+        if (TrackState == SCOPE_PARKING)
+            LOG_ERROR("Cannot home while parking.");
+        else
+            apHomeAndSync(PortFD);
         IDSetSwitch(&HomeAndReSyncSP, nullptr);
         return true;
     }

@@ -84,6 +84,9 @@ class PMC8 : public INDI::Telescope, public INDI::GuiderInterface
         virtual bool Goto(double, double) override;
         virtual bool Abort() override;
         static void AbortGotoTimeoutHelper(void *p);
+        // A goto during a slew aborts the slew and is sent again when the mount has stopped.
+        int m_GotoRetryTID {0};
+        void cancelGotoRetry();
 
         virtual bool updateTime(ln_date *utc, double utc_offset) override;
         virtual bool updateLocation(double latitude, double longitude, double elevation) override;

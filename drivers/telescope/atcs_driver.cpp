@@ -4125,6 +4125,22 @@ bool ATCS::ISNewSwitch(const char *dev, const char *name, ISState *states, char 
 {
     if (dev != nullptr && std::strcmp(dev, getDeviceName()) == 0)
     {
+        // Neither homing nor an alignment, which is like a sync, may override a park in progress. The park carries on.
+        if (propsDefined_ && TrackState == SCOPE_PARKING)
+        {
+            INDI::PropertySwitch refused[] = {AlignActionsSP, AlignAltAzSP, HomeDiscoverSP, HomeSP};
+            for (auto &sp : refused)
+            {
+                if (!sp.isNameMatch(name))
+                    continue;
+                LOG_WARN("Mount is parking. Abort parking before homing or aligning.");
+                // As in the base class, TELESCOPE_HOME is left as it is.
+                if (!HomeSP.isNameMatch(name))
+                    sp.setState(IPS_ALERT);
+                sp.apply();
+                return true;
+            }
+        }
         if (std::strcmp(name, "CONNECTION_MODE") == 0)
         {
             /* A config load re-sends the current mode. Only a different mode closes the port. */

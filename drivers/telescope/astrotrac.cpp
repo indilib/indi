@@ -42,7 +42,7 @@ using namespace INDI::AlignmentSubsystem;
 
 AstroTrac::AstroTrac(): GI(this)
 {
-    setVersion(1, 1);
+    setVersion(1, 2);
 
     SetTelescopeCapability(TELESCOPE_CAN_PARK | TELESCOPE_CAN_SYNC | TELESCOPE_CAN_GOTO | TELESCOPE_CAN_ABORT |
                            TELESCOPE_HAS_TIME | TELESCOPE_HAS_LOCATION | TELESCOPE_HAS_TRACK_MODE | TELESCOPE_HAS_TRACK_RATE |
@@ -788,6 +788,15 @@ bool AstroTrac::ISNewNumber(const char *dev, const char *name, double values[], 
         // Encoders
         if (EncoderNP.isNameMatch(name))
         {
+            // A slew must not override a park in progress. The park carries on.
+            if (TrackState == SCOPE_PARKING)
+            {
+                LOG_WARN("Mount is parking. Abort parking before issuing any motion/sync commands.");
+                EncoderNP.setState(IPS_ALERT);
+                EncoderNP.apply();
+                return false;
+            }
+
             if (slewEncoder(AXIS_RA, values[0]) && slewEncoder(AXIS_DE, values[1]))
             {
                 TrackState = SCOPE_SLEWING;

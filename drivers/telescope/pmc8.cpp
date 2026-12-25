@@ -51,7 +51,7 @@
 #define PMC8_DEFAULT_IP_ADDRESS "192.168.47.1"
 #define PMC8_TRACKING_AUTODETECT_INTERVAL 10
 #define PMC8_VERSION_MAJOR 0
-#define PMC8_VERSION_MINOR 6
+#define PMC8_VERSION_MINOR 7
 
 static std::unique_ptr<PMC8> scope(new PMC8());
 
@@ -658,10 +658,14 @@ bool PMC8::Goto(double r, double d)
         targetDEC = d;
         abort_pmc8_goto(PortFD);
         //Supposedly the goto should abort in 2s, but we'll give it a little bit more time just in case
-        IEAddTimer(2500, AbortGotoTimeoutHelper, this);
+        cancelGotoRetry();
+        m_GotoRetryTID = IEAddTimer(2500, AbortGotoTimeoutHelper, this);
         LOG_INFO("Goto called while already slewing.  Stopping slew and will try goto again in 2.5 seconds");
         return true;
     }
+
+    // This goto replaces one that still waits for its retry
+    cancelGotoRetry();
 
     // start tracking if we're idle, so mount will track at correct rate post-goto
     RememberTrackState = TrackState;
@@ -725,11 +729,24 @@ bool PMC8::Sync(double ra, double dec)
 void PMC8::AbortGotoTimeoutHelper(void *p)
 {
     //static_cast<PMC8*>(p)->TrackState = static_cast<PMC8*>(p)->RememberTrackState;
+    static_cast<PMC8*>(p)->m_GotoRetryTID = 0;
     static_cast<PMC8*>(p)->Goto(static_cast<PMC8*>(p)->targetRA, static_cast<PMC8*>(p)->targetDEC);
+}
+
+void PMC8::cancelGotoRetry()
+{
+    if (m_GotoRetryTID)
+    {
+        IERmTimer(m_GotoRetryTID);
+        m_GotoRetryTID = 0;
+    }
 }
 
 bool PMC8::Abort()
 {
+    // Don't start the goto that waits for its retry
+    cancelGotoRetry();
+
     //GUIDE Abort guide operations.
     if (GuideNSNP.getState() == IPS_BUSY || GuideWENP.getState() == IPS_BUSY)
     {
@@ -813,6 +830,8 @@ bool PMC8::Park()
 
     if (park_pmc8(PortFD))
     {
+        // A goto that waits for its retry would override the park
+        cancelGotoRetry();
         TrackState = SCOPE_PARKING;
         LOG_INFO("Telescope parking in progress to motor position (0, 0)");
         return true;

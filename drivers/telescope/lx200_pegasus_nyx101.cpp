@@ -40,7 +40,7 @@ const char *STATUS_TAB = "Status";
 
 LX200NYX101::LX200NYX101()
 {
-    setVersion(2, 5);
+    setVersion(2, 6);
 
     setLX200Capability(LX200_HAS_PULSE_GUIDING);
 
@@ -698,6 +698,15 @@ bool LX200NYX101::ISNewSwitch(const char *dev, const char *name, ISState *states
     {
         if(FlipSP.isNameMatch(name))
         {
+            // A flip must not override a park in progress. The park carries on.
+            if (TrackState == SCOPE_PARKING)
+            {
+                LOG_WARN("Mount is parking. Abort parking before issuing any motion/sync commands.");
+                FlipSP.setState(IPS_ALERT);
+                FlipSP.apply();
+                return false;
+            }
+
             FlipSP.update(states, names, n);
             IPState state = IPS_OK;
             if (isConnected())

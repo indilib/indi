@@ -706,6 +706,44 @@ TEST(ATCSDriverTest, stepsPerRevRejectedWhileSlewingOrParking)
     EXPECT_DOUBLE_EQ(driver.publishedMotorValueSteps(0), 48384000);
 }
 
+// Homing and aligning are handled in the driver, not in INDI::Telescope, which refuses them during a park.
+TEST(ATCSDriverTest, homingAndAligningAreRefusedWhileParking)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    const auto press = [&driver](const char *property, const char *element)
+    {
+        ISState states[1] = {ISS_ON};
+        char *names[1] = {const_cast<char *>(element)};
+        ISNewSwitch(driver.getDeviceName(), property, states, names, 1);
+    };
+    const auto pressAll = [&press]()
+    {
+        press("TELESCOPE_HOME", "FIND");
+        press("ATCS_ALIGNMENT_ACTIONS", "FIND_HOME");
+        press("ATCS_ALIGNMENT_ACTIONS", "FROM_LAST");
+        press("ATCS_ALIGN_ALTAZ_GO", "ALIGN");
+        press("ATCS_HOME_DISCOVER", "DISCOVER");
+    };
+    press("ATCS_HOME_CONFIRM", "AT_TELESCOPE");
+    mount.clear();
+
+    driver.TrackState = INDI::Telescope::SCOPE_PARKING;
+    pressAll();
+    EXPECT_TRUE(mount.commands().empty()) << describe(mount.commands());
+    EXPECT_EQ(driver.TrackState, INDI::Telescope::SCOPE_PARKING);
+
+    // The same requests do reach the controller otherwise.
+    driver.TrackState = INDI::Telescope::SCOPE_IDLE;
+    pressAll();
+    EXPECT_EQ(countMnemonic(mount.commands(), "AGhd"), 2) << describe(mount.commands());
+    EXPECT_EQ(countMnemonic(mount.commands(), "AFlp"), 1);
+    EXPECT_EQ(countMnemonic(mount.commands(), "AFlz"), 1);
+    EXPECT_EQ(countMnemonic(mount.commands(), "AHds"), 1);
+}
+
 TEST(ATCSDriverTest, stepsPerRevParkedSetReadsBack)
 {
     FakeATCS mount;

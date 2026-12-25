@@ -36,7 +36,7 @@ static std::unique_ptr<TitanTCS> titanTCS(new TitanTCS());
 
 TitanTCS::TitanTCS() : GI(this)
 {
-    setVersion(1, 1);
+    setVersion(1, 2);
 
     SetTelescopeCapability(
         TELESCOPE_CAN_GOTO |
@@ -264,6 +264,14 @@ bool TitanTCS::ISNewSwitch(const char *dev, const char *name, ISState *states, c
         //
         if (TrackStateSP.isNameMatch(name))
         {
+            // As in the base class: changing the tracking must not override a park in progress.
+            if (TrackState == SCOPE_PARKING)
+            {
+                LOG_WARN("Telescope is parking, abort parking before changing tracking.");
+                TrackStateSP.apply();
+                return false;
+            }
+
             TrackStateSP.update(states, names, n);
             int nowIndex = TrackStateSP.findOnSwitchIndex();
 
@@ -282,6 +290,13 @@ bool TitanTCS::ISNewSwitch(const char *dev, const char *name, ISState *states, c
         //
         if (TrackModeSP.isNameMatch(name))
         {
+            if (TrackState == SCOPE_PARKING)
+            {
+                LOG_WARN("Telescope is parking, abort parking before changing track mode.");
+                TrackModeSP.apply();
+                return false;
+            }
+
             TrackModeSP.update(states, names, n);
             int nowIndex = TrackModeSP.findOnSwitchIndex();
 
@@ -1231,7 +1246,8 @@ bool TitanTCS::GetMountParams(bool bAll)
             IsParked = true;
             ParkSP[PARK].setState(ISS_ON);
             ParkSP[UNPARK].setState(ISS_OFF);
-            ParkSP.setState(IPS_IDLE);
+            // Domes and roofs wait for Ok before they take the mount as parked.
+            ParkSP.setState(IPS_OK);
             IUSaveText(&MountInfoT[0], "Parked");
         }
         else if(info.Parking == 0)

@@ -91,7 +91,7 @@ LX200_10MICRON::LX200_10MICRON() : LX200Generic()
         4
     );
 
-    setVersion(1, 8); // don't forget to update drivers.xml
+    setVersion(1, 9); // don't forget to update drivers.xml
 }
 
 // Called by INDI::DefaultDevice::ISGetProperties
@@ -2241,6 +2241,15 @@ bool LX200_10MICRON::ISNewSwitch(const char *dev, const char *name, ISState *sta
             switch (index)
             {
                 case SAT_TRACK:
+                    // This slews to the satellite, which must not override a park in progress.
+                    if (TrackState == SCOPE_PARKING)
+                    {
+                        LOG_WARN("Mount is parking. Abort parking before issuing any motion/sync commands.");
+                        TrackSatSP.reset();
+                        TrackSatSP.setState(IPS_ALERT);
+                        TrackSatSP.apply();
+                        return false;
+                    }
                     if ( 0 != TrackSat() )
                     {
                         TrackSatSP.setState(IPS_ALERT);
@@ -2259,6 +2268,15 @@ bool LX200_10MICRON::ISNewSwitch(const char *dev, const char *name, ISState *sta
                         TrackSatSP.apply();
                         LOG_ERROR("Halt failed");
                         return false;
+                    }
+                    // This stopped a park as well, so end it as Abort does. The next poll reads the real state.
+                    if (TrackState == SCOPE_PARKING)
+                    {
+                        TrackState = SCOPE_IDLE;
+                        ParkSP.reset();
+                        ParkSP.setState(IPS_ALERT);
+                        ParkSP.apply();
+                        LOG_INFO("Parking aborted.");
                     }
                     TrackSatSP.setState(IPS_OK);
                     TrackSatSP.apply();
