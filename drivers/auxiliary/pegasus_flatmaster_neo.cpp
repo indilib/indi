@@ -26,8 +26,11 @@
 
 #include "indicom.h"
 #include "connectionplugins/connectionserial.h"
+#include "connectionplugins/connectiontcp.h"
 
+#include <algorithm>
 #include <cerrno>
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <regex>
@@ -35,6 +38,7 @@
 #include <unistd.h>
 #include <inttypes.h>
 #include <sys/ioctl.h>
+#include <vector>
 #include <math.h>
 
 
@@ -43,7 +47,7 @@ static std::unique_ptr<PegasusFlatMasterNeo> flatmaster(new PegasusFlatMasterNeo
 
 PegasusFlatMasterNeo::PegasusFlatMasterNeo() : LightBoxInterface(this), DustCapInterface(this), WeatherInterface(this)
 {
-    setVersion(1, 2);
+    setVersion(1, 5);
 }
 
 bool PegasusFlatMasterNeo::initProperties()
@@ -66,7 +70,7 @@ bool PegasusFlatMasterNeo::initProperties()
     setCriticalParameter("WEATHER_TEMPERATURE");
 
     WeatherOffsetNP[OFFSET_TEMPERATURE].fill("OFFSET_TEMPERATURE", "Temperature Offset (C)", "%.1f", -20, 20, 0.1, 0);
-    WeatherOffsetNP[OFFSET_HUMIDITY].fill(   "OFFSET_HUMIDITY",    "Humidity Offset (%)",    "%.1f", -20, 20, 0.1, 0);
+    WeatherOffsetNP[OFFSET_HUMIDITY].fill(   "OFFSET_HUMIDITY",    "Humidity Offset (%)",    "%.0f", -50, 50, 1, 0);
     WeatherOffsetNP.fill(getDeviceName(), "WEATHER_OFFSET", "Calibration", ENVIRONMENT_TAB, IP_RW, 60, IPS_IDLE);
 
     LightIntensityNP[0].setMin(0);
@@ -114,8 +118,6 @@ bool PegasusFlatMasterNeo::initProperties()
     ThresholdNP.fill(getDeviceName(), "DEW_THRESHOLD", "Dew Threshold", DEW_TAB, IP_RW, 60, IPS_IDLE);
 
     // WiFi channel — AC (read) / AC:<channel> (write), valid 1..11
-    WifiChannelNP[0].fill("WIFI_CHANNEL_VALUE", "Channel (1-11)", "%.0f", 1, 11, 1, 6);
-    WifiChannelNP.fill(getDeviceName(), "WIFI_CHANNEL", "WiFi Channel", NETWORK_TAB, IP_RW, 60, IPS_IDLE);
 
     // Save dew levels (DSTR)
     SaveDewSP[0].fill("SAVE_DEW_LEVELS", "Save", ISS_OFF);
@@ -127,37 +129,17 @@ bool PegasusFlatMasterNeo::initProperties()
     AutoCloseSP.fill(getDeviceName(), "AUTO_CLOSE", "Auto Close", DUSTCAP_TAB, IP_RW, ISR_1OFMANY, 60, IPS_IDLE);
 
     // Hotspot status (A? / AE:0 / AE:1)
-    HotspotStatusSP[0].fill("HOTSPOT_ENABLE",  "Enable",  ISS_OFF);
-    HotspotStatusSP[1].fill("HOTSPOT_DISABLE", "Disable", ISS_ON);
-    HotspotStatusSP.fill(getDeviceName(), "HOTSPOT_STATUS", "Hotspot", NETWORK_TAB, IP_RW, ISR_1OFMANY, 60, IPS_IDLE);
-
-    // Hotspot credentials (AL / AN:<ssid> / AP:<password>)
-    HotspotCredentialsTP[0].fill("HOTSPOT_SSID",     "SSID",     nullptr);
-    HotspotCredentialsTP[1].fill("HOTSPOT_PASSWORD", "Password", nullptr);
-    HotspotCredentialsTP.fill(getDeviceName(), "HOTSPOT_CREDENTIALS", "Hotspot Credentials", NETWORK_TAB, IP_RW, 60, IPS_IDLE);
-
-    // Current WiFi connection (WI)
-    CurrentWifiTP[0].fill("CURRENT_WIFI", "Connection", nullptr);
-    CurrentWifiTP.fill(getDeviceName(), "CURRENT_WIFI", "Current WiFi", NETWORK_TAB, IP_RO, 60, IPS_IDLE);
-
-    // WiFi network scan (WS — 15 s timeout)
-    WifiScanSP[0].fill("WIFI_SCAN", "Scan", ISS_OFF);
-    WifiScanSP.fill(getDeviceName(), "WIFI_SCAN", "Scan Networks", NETWORK_TAB, IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
-    WifiScanTP[0].fill("WIFI_SCAN_RESULTS", "Networks", nullptr);
-    WifiScanTP.fill(getDeviceName(), "WIFI_SCAN_RESULTS", "Scan Results", NETWORK_TAB, IP_RO, 60, IPS_IDLE);
-
-    // WiFi connect (WN:<ssid> / WP:<password>)
-    WifiConnectTP[0].fill("WIFI_SSID",     "SSID",     nullptr);
-    WifiConnectTP[1].fill("WIFI_PASSWORD", "Password", nullptr);
-    WifiConnectTP.fill(getDeviceName(), "WIFI_CONNECT_CREDS", "WiFi Credentials", NETWORK_TAB, IP_RW, 60, IPS_IDLE);
-    WifiConnectSP[0].fill("WIFI_CONNECT", "Connect", ISS_OFF);
-    WifiConnectSP.fill(getDeviceName(), "WIFI_CONNECT", "Connect to WiFi", NETWORK_TAB, IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
-
     // WiFi factory reset (WZ)
     WifiFactoryResetSP[0].fill("WIFI_FACTORY_RESET", "Reset", ISS_OFF);
     WifiFactoryResetSP.fill(getDeviceName(), "WIFI_FACTORY_RESET", "WiFi Factory Reset", NETWORK_TAB, IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
 
     addAuxControls();
+
+    wifi.initProperties(NETWORK_TAB,
+                        [this](const char *name) { loadConfig(true, name); },
+                        [this](INDI::Property & property) { saveConfig(property); });
+    // The Neo joins open networks with the placeholder password "PASSWORD", as before.
+    wifi.allowOpenNetworks(true);
 
     serialConnection = new Connection::Serial(this);
     serialConnection->setDefaultBaudRate(Connection::Serial::B_9600);
@@ -166,9 +148,17 @@ bool PegasusFlatMasterNeo::initProperties()
     {
         return Ack();
     });
-
-
     registerConnection(serialConnection);
+
+    // Over WiFi the device announces itself as fmneo.local and takes the same commands on TCP port 9999.
+    tcpConnection = new Connection::TCP(this);
+    tcpConnection->setDefaultHost("fmneo.local");
+    tcpConnection->setDefaultPort(PegasusAstro::WiFi::TCP_PORT);
+    tcpConnection->registerHandshake([&]()
+    {
+        return Ack();
+    });
+    registerConnection(tcpConnection);
     return true;
 }
 
@@ -178,6 +168,7 @@ void PegasusFlatMasterNeo::ISGetProperties(const char *dev)
 
     // Get Light box properties
     LI::ISGetProperties(dev);
+    wifi.ISGetProperties();
     
 }
 
@@ -199,22 +190,11 @@ bool PegasusFlatMasterNeo::updateProperties()
         defineProperty(DeviceStatusNP);
         defineProperty(UptimeNP);
         defineProperty(RebootSP);
-        defineProperty(WifiChannelNP);
-        defineProperty(HotspotStatusSP);
-        defineProperty(HotspotCredentialsTP);
-        defineProperty(CurrentWifiTP);
-        defineProperty(WifiScanSP);
-        defineProperty(WifiScanTP);
-        defineProperty(WifiConnectTP);
-        defineProperty(WifiConnectSP);
         defineProperty(WifiFactoryResetSP);
+        wifi.updateProperties(true, PortFD);
         getWeatherOffsets();
         getThreshold();
         getAutoClose();
-        getWifiChannel();
-        getHotspotStatus();
-        getHotspot();
-        getCurrentWifi();
     }
     else
     {
@@ -230,15 +210,8 @@ bool PegasusFlatMasterNeo::updateProperties()
         deleteProperty(DeviceStatusNP);
         deleteProperty(UptimeNP);
         deleteProperty(RebootSP);
-        deleteProperty(WifiChannelNP);
-        deleteProperty(HotspotStatusSP);
-        deleteProperty(HotspotCredentialsTP);
-        deleteProperty(CurrentWifiTP);
-        deleteProperty(WifiScanSP);
-        deleteProperty(WifiScanTP);
-        deleteProperty(WifiConnectTP);
-        deleteProperty(WifiConnectSP);
         deleteProperty(WifiFactoryResetSP);
+        wifi.updateProperties(false, -1);
     }
 
     LI::updateProperties();
@@ -277,9 +250,15 @@ void PegasusFlatMasterNeo::updateFirmwareVersion()
 
 bool PegasusFlatMasterNeo::Ack()
 {
-    PortFD = serialConnection->getPortFD();
+    // Over TCP, log in with the hotspot password before any command.
+    m_IsTCP = getActiveConnection() == tcpConnection;
+    PortFD = m_IsTCP ? tcpConnection->getPortFD() : serialConnection->getPortFD();
+    m_FailedPolls = 0;
+    if (m_IsTCP && !wifi.login(PortFD))
+        return false;
 
-    char response[16] = {0};
+    // The reply "FMNEO_<id>_A\r\n" is 16 bytes, more than a 16-byte buffer holds with its terminating zero.
+    char response[NEO_LEN] = {0};
     if (sendCommand("F#", response))
     {
         if (strstr(response, "FMNEO") != nullptr)
@@ -294,50 +273,49 @@ bool PegasusFlatMasterNeo::Ack()
 
 bool PegasusFlatMasterNeo::EnableLightBox(bool enable)
 {
-    char response[16] = {0};
     char cmd[16] = {0};
-
     snprintf(cmd, 16, "FE:%d", enable ? 1 : 0);
-
-    if (!sendCommand(cmd, response))
-    {
-        LOGF_ERROR("EnableLightBox: send failed. %s", response);
-        return false;
-    }
-
-    if (strstr(response, "FE:") == nullptr)
-    {
-        LOGF_ERROR("EnableLightBox: unexpected response '%s'", response);
-        return false;
-    }
-
-    return true;
+    return sendEchoCommand(cmd);
 }
 
 bool PegasusFlatMasterNeo::SetLightBoxBrightness(uint16_t value)
 {
-    char response[16] = {0};
     char cmd[16] = {0};
-
     snprintf(cmd, 16, "FL:%d", value);
-
-    if (!sendCommand(cmd, response))
-    {
-        LOGF_ERROR("SetLightBoxBrightness: send failed. %s", response);
+    if (!sendEchoCommand(cmd))
         return false;
-    }
 
-    if (strstr(response, "FL:") == nullptr)
-    {
-        LOGF_ERROR("SetLightBoxBrightness: unexpected response '%s'", response);
-        return false;
-    }
+    // Brightness 0 also switches the panel off, as the Pegasus software does.
+    if (value == 0)
+        return EnableLightBox(false);
 
     return true;
 }
 
+bool PegasusFlatMasterNeo::ignoredWhileLoadingConfig(const char *dev, const char *name) const
+{
+    // Versions up to 1.2 saved these settings, so older configurations still contain them.
+    static const char *const stored[] = {"DEW_HEATER", "CAP_ANGLE", "WEATHER_OFFSET", "DEW_AGGRESSIVENESS",
+                                         "DEW_THRESHOLD", "WIFI_CHANNEL", "HOTSPOT_CREDENTIALS", "AUTO_DEW",
+                                         "AUTO_CLOSE", "HOTSPOT_STATUS"
+                                        };
+    if (!isConfigLoading() || dev == nullptr || strcmp(dev, getDeviceName()) != 0)
+        return false;
+
+    for (const char *property : stored)
+        if (strcmp(name, property) == 0)
+            return true;
+    return false;
+}
+
 bool PegasusFlatMasterNeo::ISNewNumber(const char *dev, const char *name, double values[], char *names[], int n)
 {
+    if (ignoredWhileLoadingConfig(dev, name))
+        return true;
+
+    if (wifi.ISNewNumber(dev, name, values, names, n))
+        return true;
+
     if (LI::processNumber(dev, name, values, names, n))
         return true;
 
@@ -385,14 +363,14 @@ bool PegasusFlatMasterNeo::ISNewNumber(const char *dev, const char *name, double
                 else if (strcmp(names[i], "OFFSET_HUMIDITY") == 0)
                     ok &= setHumidityOffset(values[i]);
             }
-            if (ok)
+            // Show the offsets the device actually uses.
+            if (!getWeatherOffsets())
+                ok = false;
+            if (!ok)
             {
-                WeatherOffsetNP.update(values, names, n);
-                WeatherOffsetNP.setState(IPS_OK);
-            }
-            else
                 WeatherOffsetNP.setState(IPS_ALERT);
-            WeatherOffsetNP.apply();
+                WeatherOffsetNP.apply();
+            }
             return true;
         }
 
@@ -422,18 +400,6 @@ bool PegasusFlatMasterNeo::ISNewNumber(const char *dev, const char *name, double
             return true;
         }
 
-        if (WifiChannelNP.isNameMatch(name))
-        {
-            if (setWifiChannel(static_cast<uint8_t>(values[0])))
-            {
-                WifiChannelNP.update(values, names, n);
-                WifiChannelNP.setState(IPS_OK);
-            }
-            else
-                WifiChannelNP.setState(IPS_ALERT);
-            WifiChannelNP.apply();
-            return true;
-        }
     }
 
     return INDI::DefaultDevice::ISNewNumber(dev, name, values, names, n);
@@ -441,31 +407,19 @@ bool PegasusFlatMasterNeo::ISNewNumber(const char *dev, const char *name, double
 
 bool PegasusFlatMasterNeo::ISNewText(const char *dev, const char *name, char *texts[], char *names[], int n)
 {
+    // Before the WiFi helper, so old configurations do not send hotspot credentials to the device.
+    if (ignoredWhileLoadingConfig(dev, name))
+        return true;
+
+    if (wifi.ISNewText(dev, name, texts, names, n))
+        return true;
+
     if (dev != nullptr && strcmp(dev, getDeviceName()) == 0)
     {
         if (LI::processText(dev, name, texts, names, n))
             return true;
 
-        if (HotspotCredentialsTP.isNameMatch(name))
-        {
-            HotspotCredentialsTP.update(texts, names, n);
-            const char *ssid = HotspotCredentialsTP[0].getText();
-            const char *pwd  = HotspotCredentialsTP[1].getText();
-            if (ssid && pwd && setHotspot(ssid, pwd))
-                HotspotCredentialsTP.setState(IPS_OK);
-            else
-                HotspotCredentialsTP.setState(IPS_ALERT);
-            HotspotCredentialsTP.apply();
-            return true;
-        }
 
-        if (WifiConnectTP.isNameMatch(name))
-        {
-            WifiConnectTP.update(texts, names, n);
-            WifiConnectTP.setState(IPS_OK);
-            WifiConnectTP.apply();
-            return true;
-        }
     }
 
     return INDI::DefaultDevice::ISNewText(dev, name, texts, names, n);
@@ -473,6 +427,13 @@ bool PegasusFlatMasterNeo::ISNewText(const char *dev, const char *name, char *te
 
 bool PegasusFlatMasterNeo::ISNewSwitch(const char *dev, const char *name, ISState *states, char *names[], int n)
 {
+    // Before the WiFi helper, so old configurations do not switch the hotspot.
+    if (ignoredWhileLoadingConfig(dev, name))
+        return true;
+
+    if (wifi.ISNewSwitch(dev, name, states, names, n))
+        return true;
+
     if (dev != nullptr && strcmp(dev, getDeviceName()) == 0)
     {
         if (DI::processSwitch(dev, name, states, names, n))
@@ -498,11 +459,16 @@ bool PegasusFlatMasterNeo::ISNewSwitch(const char *dev, const char *name, ISStat
 
         if (RebootSP.isNameMatch(name))
         {
-            char response[16] = {0};
-            sendCommand("FQ", response);
+            // FQ restarts the device at once and sends no reply; its USB port goes away for a moment,
+            // so disconnect instead of polling a dead port.
+            int nbytes_written = 0;
+            tty_write_string(PortFD, m_IsTCP ? "FQ\r\n" : "FQ\n", &nbytes_written);
             RebootSP.setState(IPS_OK);
             RebootSP.apply();
-            LOG_INFO("Reboot command sent to device.");
+            LOG_INFO("Device restarts. Connect again in a few seconds.");
+            Disconnect();
+            setConnected(false, IPS_IDLE);
+            updateProperties();
             return true;
         }
 
@@ -528,42 +494,8 @@ bool PegasusFlatMasterNeo::ISNewSwitch(const char *dev, const char *name, ISStat
             return true;
         }
 
-        if (HotspotStatusSP.isNameMatch(name))
-        {
-            HotspotStatusSP.update(states, names, n);
-            bool enable = HotspotStatusSP[0].getState() == ISS_ON;
-            if (setHotspotStatus(enable))
-                HotspotStatusSP.setState(IPS_OK);
-            else
-                HotspotStatusSP.setState(IPS_ALERT);
-            HotspotStatusSP.apply();
-            return true;
-        }
 
-        if (WifiScanSP.isNameMatch(name))
-        {
-            if (scanWifiNetworks())
-                WifiScanSP.setState(IPS_OK);
-            else
-                WifiScanSP.setState(IPS_ALERT);
-            WifiScanSP.apply();
-            return true;
-        }
 
-        if (WifiConnectSP.isNameMatch(name))
-        {
-            const char *ssid = WifiConnectTP[0].getText();
-            const char *pwd  = WifiConnectTP[1].getText();
-            if (ssid && connectToWifi(ssid, pwd))
-            {
-                WifiConnectSP.setState(IPS_OK);
-                getCurrentWifi();
-            }
-            else
-                WifiConnectSP.setState(IPS_ALERT);
-            WifiConnectSP.apply();
-            return true;
-        }
 
         if (WifiFactoryResetSP.isNameMatch(name))
         {
@@ -590,27 +522,28 @@ bool PegasusFlatMasterNeo::saveConfigItems(FILE *fp)
     INDI::DefaultDevice::saveConfigItems(fp);
     LI::saveConfigItems(fp);
     WI::saveConfigItems(fp);
-    WeatherOffsetNP.save(fp);
-    DewHeaterNP.save(fp);
-    AutoDewSP.save(fp);
-    DewAggressivenessNP.save(fp);
-    ThresholdNP.save(fp);
-    CapAngleNP.save(fp);
-    WifiChannelNP.save(fp);
+    wifi.saveConfigItems(fp);
+    // Dew, cap, offset and WiFi settings are stored in the device and read from it on
+    // connection. Saving them here would send old values back every time the config loads.
     return true;
 }
 
-bool PegasusFlatMasterNeo::sendCommand(const char *command, char *res, int timeout_sec)
+bool PegasusFlatMasterNeo::sendCommandBuffer(const char *command, char *res, int res_len, int timeout_sec)
 {
     int nbytes_written = 0, nbytes_read = 0, rc = -1;
     char errstr[MAXRBUF];
 
-    char cmd[32] = {0};
-    snprintf(cmd, sizeof(cmd), "%s\n", command);
+    // Room for WN:/WP: with a 63-character password; a smaller buffer cut long passwords silently.
+    char cmd[128] = {0};
+    // Over TCP the firmware only executes a command after a carriage return.
+    snprintf(cmd, sizeof(cmd), m_IsTCP ? "%s\r\n" : "%s\n", command);
 
-    LOGF_DEBUG("CMD <%s>", command);
+    // Do not write WiFi and hotspot passwords to the log.
+    const bool secret = strncmp(command, "AP:", 3) == 0 || strncmp(command, "WP:", 3) == 0;
+    LOGF_DEBUG("CMD <%s>", secret ? "<password>" : command);
 
-    tcflush(PortFD, TCIOFLUSH);
+    // tcflush() does not discard data on a TCP socket.
+    PegasusAstro::WiFi::drain(PortFD);
 
     if ((rc = tty_write(PortFD, cmd, strlen(cmd), &nbytes_written)) != TTY_OK)
     {
@@ -619,10 +552,23 @@ bool PegasusFlatMasterNeo::sendCommand(const char *command, char *res, int timeo
         return false;
     }
 
-    if ((rc = tty_read_section(PortFD, res, 0xA, timeout_sec, &nbytes_read)) != TTY_OK)
+    // Leave room for the terminating zero.
+    if ((rc = tty_nread_section(PortFD, res, res_len - 1, 0xA, timeout_sec, &nbytes_read)) != TTY_OK)
     {
         tty_error_msg(rc, errstr, MAXRBUF);
-        LOGF_ERROR("command: %s error: %s.", cmd, errstr);
+        LOGF_ERROR("command: %s error: %s.", command, errstr);
+        res[0] = 0;
+        // Discard the rest of a reply that did not fit, so the next reply starts clean.
+        if (rc == TTY_OVERFLOW)
+        {
+            // Bounded: after a reboot (FQ) the old port only returns end-of-file, which also
+            // counts as an overflow and would otherwise loop forever.
+            char discard[256];
+            int discarded = 0;
+            for (int i = 0; i < 8 && tty_nread_section(PortFD, discard, sizeof(discard), 0xA, 1, &discarded) == TTY_OVERFLOW; i++)
+                ;
+        }
+        tcflush(PortFD, TCIOFLUSH);
         return false;
     }
 
@@ -631,44 +577,56 @@ bool PegasusFlatMasterNeo::sendCommand(const char *command, char *res, int timeo
     if (nbytes_read > 1 && res[nbytes_read - 2] == '\r')
         res[nbytes_read - 2] = 0;
 
-    LOGF_DEBUG("RES <%s>", res);
+    // AL answers <ssid>:<password>, and AP:/WP: may echo the password.
+    LOGF_DEBUG("RES <%s>", strcmp(command, "AL") == 0 ? "<ssid>:<password>" : secret ? "<password>" : res);
 
     tcflush(PortFD, TCIOFLUSH);
 
     return true;
 }
 
-IPState PegasusFlatMasterNeo::ParkCap()
+bool PegasusFlatMasterNeo::sendEchoCommand(const char *cmd)
 {
-    char response[16] = {0};
+    char response[32] = {0};
+    if (!sendCommand(cmd, response))
+        return false;
 
-    if (!sendCommand("FS:0", response))
+    if (strcmp(response, cmd) != 0)
     {
-        LOGF_ERROR("Error on ParkCap. %s", response);
-        return IPS_ALERT;
+        LOGF_ERROR("Unexpected response to %s: '%s'", cmd, response);
+        return false;
     }
 
-    if (strstr(response, "FS:") == nullptr)
+    return true;
+}
+
+// FA reports the aggressiveness either as level 0..10 or as the byte 9..255 sent with PD.
+uint8_t PegasusFlatMasterNeo::aggressivenessLevel(double value)
+{
+    if (value <= 10)
+        return static_cast<uint8_t>(std::max(0.0, value));
+    return static_cast<uint8_t>(std::min(10.0, std::max(0.0, round((value - 9) * 10.0 / 246.0))));
+}
+
+IPState PegasusFlatMasterNeo::ParkCap()
+{
+    if (!sendEchoCommand("FS:0"))
         return IPS_ALERT;
 
     // Command accepted — cap is now moving; TimerHit will finalize the state
+    m_CapTarget = CAP_STATUS_PARKED;
+    m_CapMoveStarted = std::chrono::steady_clock::now();
     return IPS_BUSY;
 }
 
 IPState PegasusFlatMasterNeo::UnParkCap()
 {
-    char response[16] = {0};
-
-    if (!sendCommand("FS:1", response))
-    {
-        LOGF_ERROR("Error on UnParkCap. %s", response);
-        return IPS_ALERT;
-    }
-
-    if (strstr(response, "FS:") == nullptr)
+    if (!sendEchoCommand("FS:1"))
         return IPS_ALERT;
 
     // Command accepted — cap is now moving; TimerHit will finalize the state
+    m_CapTarget = CAP_STATUS_UNPARKED;
+    m_CapMoveStarted = std::chrono::steady_clock::now();
     return IPS_BUSY;
 }
 
@@ -683,20 +641,16 @@ IPState PegasusFlatMasterNeo::AbortCap()
 bool PegasusFlatMasterNeo::setDewHeater(uint8_t value)
 {
     char cmd[16] = {0};
-    char response[16] = {0};
     snprintf(cmd, 16, "DH:%d", value);
-    if (sendCommand(cmd, response))
-        return strstr(response, "DH:") != nullptr;
-    return false;
+    return sendEchoCommand(cmd);
 }
 
 bool PegasusFlatMasterNeo::setAutoDew(bool enable)
 {
     char cmd[16] = {0};
-    char response[16] = {0};
     snprintf(cmd, 16, "PD:%d", enable ? 1 : 0);
 
-    if (!sendCommand(cmd, response) || strstr(response, "PD:") == nullptr)
+    if (!sendEchoCommand(cmd))
         return false;
 
     if (!getStatusData())
@@ -715,11 +669,8 @@ bool PegasusFlatMasterNeo::setAutoDew(bool enable)
 bool PegasusFlatMasterNeo::setCapAngle(uint16_t angle)
 {
     char cmd[16] = {0};
-    char response[16] = {0};
     snprintf(cmd, 16, "CD:%d", angle);
-    if (sendCommand(cmd, response))
-        return strstr(response, "CD:") != nullptr;
-    return false;
+    return sendEchoCommand(cmd);
 }
 
 void PegasusFlatMasterNeo::TimerHit()
@@ -730,10 +681,29 @@ void PegasusFlatMasterNeo::TimerHit()
         return;
     }
 
-    getStatusData();
+    // Without a status reply the other queries of this poll would each wait for their timeout
+    // as well, which blocks the driver for seconds per poll, so skip them.
+    if (!getStatusData())
+    {
+        // A device that left the WiFi network (e.g. after a WiFi factory reset) keeps the TCP
+        // connection open but never answers again, so stop after a few polls in a row.
+        if (++m_FailedPolls >= MAX_FAILED_POLLS)
+        {
+            LOGF_ERROR("No reply to %d status queries in a row, disconnecting. %s", MAX_FAILED_POLLS,
+                       m_IsTCP ? "Over WiFi, check over USB that the device is still in the network (Current WiFi)." :
+                       "Check the USB connection.");
+            Disconnect();
+            setConnected(false, IPS_ALERT);
+            updateProperties();
+        }
+        SetTimer(getCurrentPollingPeriod());
+        return;
+    }
+    m_FailedPolls = 0;
+
     getWeatherData();
     getUptime();
-    getCurrentWifi();
+    wifi.updateConnection();
 
     SetTimer(getCurrentPollingPeriod());
 }
@@ -783,7 +753,7 @@ bool PegasusFlatMasterNeo::getStatusData()
         DeviceStatusNP[STATUS_CAP_STATUS].setValue(capStatus);
         DeviceStatusNP[STATUS_DEW_POWER].setValue(dewPower);
         DeviceStatusNP[STATUS_AUTO_DEW].setValue(autoDew);
-        DeviceStatusNP[STATUS_DEW_AGGRESSIVE].setValue(dewAggressive);
+        DeviceStatusNP[STATUS_DEW_AGGRESSIVE].setValue(aggressivenessLevel(dewAggressive));
         DeviceStatusNP[STATUS_LIGHT_SENSOR].setValue(lightSensor);
         DeviceStatusNP.setState(IPS_OK);
         DeviceStatusNP.apply();
@@ -807,7 +777,20 @@ bool PegasusFlatMasterNeo::getStatusData()
         // --- DustCap interface ---
         // Any other value (e.g. in-motion) leaves IPS_BUSY in place until the
         // final state arrives; the switch selection is not changed mid-motion.
-        if (capStatus == CAP_STATUS_PARKED)
+        if (ParkCapSP.getState() == IPS_BUSY && (capStatus == CAP_STATUS_PARKED || capStatus == CAP_STATUS_UNPARKED)
+                && capStatus != m_CapTarget)
+        {
+            // Right after FS:x the cap may still report the old end position.
+            if (std::chrono::steady_clock::now() - m_CapMoveStarted > CAP_START_TIMEOUT)
+            {
+                LOGF_ERROR("Cap did not move, it is still %s.", capStatus == CAP_STATUS_PARKED ? "closed" : "open");
+                ParkCapSP.reset();
+                ParkCapSP[capStatus == CAP_STATUS_PARKED ? CAP_PARK : CAP_UNPARK].setState(ISS_ON);
+                ParkCapSP.setState(IPS_ALERT);
+                ParkCapSP.apply();
+            }
+        }
+        else if (capStatus == CAP_STATUS_PARKED)
         {
             if (ParkCapSP[CAP_PARK].getState() != ISS_ON || ParkCapSP.getState() != IPS_OK)
             {
@@ -832,6 +815,29 @@ bool PegasusFlatMasterNeo::getStatusData()
             CapAngleNP[0].setValue(capTargetAngle);
             CapAngleNP.setState(IPS_OK);
             CapAngleNP.apply();
+        }
+
+        // --- Dew controls: follow the device, which may also be set from Pegasus Unity ---
+        if (DewHeaterNP[0].getValue() != dewPower || DewHeaterNP.getState() == IPS_IDLE)
+        {
+            DewHeaterNP[0].setValue(dewPower);
+            DewHeaterNP.setState(IPS_OK);
+            DewHeaterNP.apply();
+        }
+        const bool autoDewOn = (autoDew != 0);
+        if (AutoDewSP[0].getState() != (autoDewOn ? ISS_ON : ISS_OFF) || AutoDewSP.getState() == IPS_IDLE)
+        {
+            AutoDewSP.reset();
+            AutoDewSP[autoDewOn ? 0 : 1].setState(ISS_ON);
+            AutoDewSP.setState(IPS_OK);
+            AutoDewSP.apply();
+        }
+        const uint8_t level = aggressivenessLevel(dewAggressive);
+        if (DewAggressivenessNP[0].getValue() != level || DewAggressivenessNP.getState() == IPS_IDLE)
+        {
+            DewAggressivenessNP[0].setValue(level);
+            DewAggressivenessNP.setState(IPS_OK);
+            DewAggressivenessNP.apply();
         }
     }
     catch (const std::exception &e)
@@ -884,19 +890,19 @@ bool PegasusFlatMasterNeo::setTemperatureOffset(double value)
     char cmd[16] = {0};
     char response[16] = {0};
     snprintf(cmd, 16, "CT:%.1f", value);
-    if (sendCommand(cmd, response))
-        return strstr(response, "CT:") != nullptr;
-    return false;
+    // The reply is not checked, as in the Pegasus software; the caller reads the offsets back with CR.
+    if (!sendCommand(cmd, response))
+        return false;
+    LOGF_DEBUG("CT reply: %s", response);
+    return true;
 }
 
 bool PegasusFlatMasterNeo::setHumidityOffset(double value)
 {
+    // The humidity offset is a whole percentage, -50..50.
     char cmd[16] = {0};
-    char response[16] = {0};
-    snprintf(cmd, 16, "CH:%.1f", value);
-    if (sendCommand(cmd, response))
-        return strstr(response, "CH:") != nullptr;
-    return false;
+    snprintf(cmd, 16, "CH:%d", static_cast<int>(std::lround(value)));
+    return sendEchoCommand(cmd);
 }
 
 bool PegasusFlatMasterNeo::getWeatherData()
@@ -924,8 +930,17 @@ bool PegasusFlatMasterNeo::getWeatherData()
 
     try
     {
-        setParameterValue("WEATHER_TEMPERATURE", std::stod(result[WI_TEMPERATURE]));
-        setParameterValue("WEATHER_HUMIDITY", std::stod(result[WI_HUMIDITY]));
+        // The device reports nan or -127 without a sensor; do not pass that on as a temperature.
+        const double temperature = std::stod(result[WI_TEMPERATURE]);
+        if (std::isnan(temperature) || temperature <= -127 || temperature > 80)
+        {
+            if (lastWeatherData.empty())
+                LOG_WARN("No temperature/humidity sensor data available.");
+            lastWeatherData = result;
+            return false;
+        }
+        setParameterValue("WEATHER_TEMPERATURE", temperature);
+        setParameterValue("WEATHER_HUMIDITY", std::fabs(std::stod(result[WI_HUMIDITY])));
         setParameterValue("WEATHER_DEWPOINT", std::stod(result[WI_DEWPOINT]));
     }
     catch (const std::exception &e)
@@ -989,65 +1004,31 @@ bool PegasusFlatMasterNeo::setThreshold(uint8_t value)
         return false;
     }
     char cmd[16] = {0};
-    char response[16] = {0};
     snprintf(cmd, sizeof(cmd), "DT:%d", value);
-    if (sendCommand(cmd, response))
-        return strstr(response, "DT:") != nullptr;
-    return false;
+    return sendEchoCommand(cmd);
 }
 
-// level 0..10 (logical) → DA:<level> (cache) + PD:<mapped_byte> (apply)
-// mapped_byte = 9 + round(level * 246 / 10), covering byte range 9..255
+// level 0..10 → DA:<level>. Firmware 1.4 applies it right away (FA field 8 follows). The Unity
+// Platform also sends PD:<9..255>, but the firmware answers that with PD:1 and treats it as
+// "auto dew on", so it would switch auto dew on as a side effect.
 bool PegasusFlatMasterNeo::setDewAggressiveness(uint8_t level)
 {
     char cmd[16] = {0};
-    char response[16] = {0};
-
     snprintf(cmd, sizeof(cmd), "DA:%d", level);
-    if (!sendCommand(cmd, response) || strstr(response, "DA:") == nullptr)
-        return false;
-
-    const uint8_t mapped = static_cast<uint8_t>(9 + static_cast<int>(round(level * 246.0 / 10.0)));
-    char cmd2[16] = {0};
-    char response2[16] = {0};
-    snprintf(cmd2, sizeof(cmd2), "PD:%d", mapped);
-    if (!sendCommand(cmd2, response2) || strstr(response2, "PD:") == nullptr)
-        return false;
-
-    return true;
+    return sendEchoCommand(cmd);
 }
 
 bool PegasusFlatMasterNeo::saveDewLevels()
 {
+    // Pegasus firmware answers an unknown command with ">>"; firmware 1.4 does so for DSTR.
     char response[16] = {0};
     sendCommand("DSTR", response);
-    return true;
-}
-
-bool PegasusFlatMasterNeo::getWifiChannel()
-{
-    char response[16] = {0};
-    if (!sendCommand("AC", response))
+    if (strncmp(response, ">>", 2) == 0)
+    {
+        LOG_WARN("This firmware does not support saving the dew levels (DSTR).");
         return false;
-
-    int channel = atoi(response);
-    if (channel < 1 || channel > 11)
-        return false;
-
-    WifiChannelNP[0].setValue(channel);
-    WifiChannelNP.setState(IPS_OK);
-    WifiChannelNP.apply();
+    }
     return true;
-}
-
-bool PegasusFlatMasterNeo::setWifiChannel(uint8_t channel)
-{
-    char cmd[16] = {0};
-    char response[16] = {0};
-    snprintf(cmd, sizeof(cmd), "AC:%d", channel);
-    if (sendCommand(cmd, response))
-        return atoi(response) != 0;
-    return false;
 }
 
 bool PegasusFlatMasterNeo::getAutoClose()
@@ -1056,7 +1037,7 @@ bool PegasusFlatMasterNeo::getAutoClose()
     if (!sendCommand("DC:99", response))
         return false;
 
-    const bool on = (strstr(response, "DC:1") != nullptr);
+    const bool on = (strcmp(response, "DC:1") == 0);
     AutoCloseSP.reset();
     AutoCloseSP[on ? 0 : 1].setState(ISS_ON);
     AutoCloseSP.setState(IPS_OK);
@@ -1067,149 +1048,16 @@ bool PegasusFlatMasterNeo::getAutoClose()
 bool PegasusFlatMasterNeo::setAutoClose(bool enable)
 {
     char cmd[16] = {0};
-    char response[16] = {0};
     snprintf(cmd, sizeof(cmd), "DC:%d", enable ? 1 : 0);
-    if (!sendCommand(cmd, response))
-        return false;
-    return strstr(response, enable ? "DC:1" : "DC:0") != nullptr;
-}
-
-bool PegasusFlatMasterNeo::getHotspotStatus()
-{
-    char response[16] = {0};
-    if (!sendCommand("A?", response))
-        return false;
-
-    const bool on = (response[0] == '1');
-    HotspotStatusSP.reset();
-    HotspotStatusSP[on ? 0 : 1].setState(ISS_ON);
-    HotspotStatusSP.setState(IPS_OK);
-    HotspotStatusSP.apply();
-    return true;
-}
-
-bool PegasusFlatMasterNeo::setHotspotStatus(bool enable)
-{
-    char cmd[16] = {0};
-    char response[16] = {0};
-    snprintf(cmd, sizeof(cmd), "AE:%d", enable ? 1 : 0);
-    sendCommand(cmd, response);
-    return getHotspotStatus();
-}
-
-bool PegasusFlatMasterNeo::getHotspot()
-{
-    char response[NEO_LEN] = {0};
-    if (!sendCommand("AL", response))
-        return false;
-
-    // Response: <ssid>:<password>
-    std::vector<std::string> parts = split(response, ":");
-    if (parts.size() < 2)
-        return false;
-
-    HotspotCredentialsTP[0].setText(parts[0].c_str());
-    HotspotCredentialsTP[1].setText(parts[1].c_str());
-    HotspotCredentialsTP.setState(IPS_OK);
-    HotspotCredentialsTP.apply();
-    return true;
-}
-
-bool PegasusFlatMasterNeo::setHotspot(const char *ssid, const char *password)
-{
-    char cmd[NEO_LEN] = {0};
-    char response[16] = {0};
-
-    snprintf(cmd, sizeof(cmd), "AN:%s", ssid);
-    if (!sendCommand(cmd, response) || strstr(response, "AN:") == nullptr)
-        return false;
-
-    snprintf(cmd, sizeof(cmd), "AP:%s", password);
-    if (!sendCommand(cmd, response) || strstr(response, "AP:") == nullptr)
-        return false;
-
-    return true;
-}
-
-bool PegasusFlatMasterNeo::getCurrentWifi()
-{
-    char response[NEO_LEN] = {0};
-    if (!sendCommand("WI", response))
-        return false;
-
-    if (strcmp(response, "0") == 0)
-    {
-        CurrentWifiTP[0].setText("Disconnected");
-    }
-    else
-    {
-        CurrentWifiTP[0].setText(response);
-    }
-    CurrentWifiTP.setState(IPS_OK);
-    CurrentWifiTP.apply();
-    return true;
-}
-
-bool PegasusFlatMasterNeo::scanWifiNetworks()
-{
-    char response[512] = {0};
-    // WS has up to 15 second scan timeout
-    if (!sendCommand("WS", response, 16))
-        return false;
-
-    if (strcmp(response, "0") == 0)
-        WifiScanTP[0].setText("No networks found");
-    else
-        WifiScanTP[0].setText(response);
-
-    WifiScanTP.setState(IPS_OK);
-    WifiScanTP.apply();
-    return true;
-}
-
-bool PegasusFlatMasterNeo::connectToWifi(const char *ssid, const char *password)
-{
-    if (!ssid || ssid[0] == '\0')
-    {
-        LOG_ERROR("WiFi SSID cannot be empty.");
-        return false;
-    }
-
-    char cmd[NEO_LEN]  = {0};
-    char response[16]  = {0};
-
-    snprintf(cmd, sizeof(cmd), "WN:%s", ssid);
-    if (!sendCommand(cmd, response) || strstr(response, "WN:") == nullptr)
-        return false;
-
-    // Empty password: send "PASSWORD" placeholder; otherwise min 8 chars
-    if (!password || password[0] == '\0')
-    {
-        if (!sendCommand("WP:PASSWORD", response) || strstr(response, "WP:") == nullptr)
-            return false;
-    }
-    else
-    {
-        if (strlen(password) < 8)
-        {
-            LOG_ERROR("WiFi password must be at least 8 characters.");
-            return false;
-        }
-        snprintf(cmd, sizeof(cmd), "WP:%s", password);
-        if (!sendCommand(cmd, response) || strstr(response, "WP:") == nullptr)
-            return false;
-    }
-
-    return true;
+    return sendEchoCommand(cmd);
 }
 
 bool PegasusFlatMasterNeo::wifiFactoryReset()
 {
-    char response[16] = {0};
-    // WZ sends without waiting for a response (Channel.Write behavior)
-    tty_write(PortFD, "WZ\n", 3, nullptr);
-    (void)response;
-    return true;
+    // WZ sends without waiting for a response (Channel.Write behavior). Over TCP the firmware only
+    // executes a command after a carriage return.
+    int nbytes_written = 0;
+    return tty_write_string(PortFD, m_IsTCP ? "WZ\r\n" : "WZ\n", &nbytes_written) == TTY_OK;
 }
 
 std::vector<std::string> PegasusFlatMasterNeo::split(const std::string &input, const std::string &sep)

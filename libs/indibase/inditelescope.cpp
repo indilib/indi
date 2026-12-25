@@ -311,6 +311,9 @@ bool Telescope::initProperties()
 
 void Telescope::ISGetProperties(const char *dev)
 {
+    // Read the config for the first client only, so another client connecting does not revert the dome policy.
+    const bool firstClient = !isInitializationComplete();
+
     DefaultDevice::ISGetProperties(dev);
 
     if (CanGOTO())
@@ -318,7 +321,8 @@ void Telescope::ISGetProperties(const char *dev)
         defineProperty(ActiveDeviceTP);
 
         ISState isDomeIgnored = ISS_OFF;
-        if (IUGetConfigSwitch(getDeviceName(), DomePolicySP.getName(), DomePolicySP[DOME_IGNORED].getName(), &isDomeIgnored) == 0)
+        if (firstClient &&
+                IUGetConfigSwitch(getDeviceName(), DomePolicySP.getName(), DomePolicySP[DOME_IGNORED].getName(), &isDomeIgnored) == 0)
         {
             DomePolicySP[DOME_IGNORED].setState(isDomeIgnored);
             DomePolicySP[DOME_LOCKS].setState((isDomeIgnored == ISS_ON) ? ISS_OFF : ISS_ON);
@@ -390,7 +394,9 @@ bool Telescope::updateProperties()
             defineProperty(ParkSP);
             if (parkDataType != PARK_NONE)
             {
-                defineProperty(ParkPositionNP);
+                // PARK_SIMPLE has no park position, its property is never filled.
+                if (parkDataType != PARK_SIMPLE)
+                    defineProperty(ParkPositionNP);
                 defineProperty(ParkOptionSP);
             }
         }
@@ -454,7 +460,8 @@ bool Telescope::updateProperties()
             deleteProperty(ParkSP);
             if (parkDataType != PARK_NONE)
             {
-                deleteProperty(ParkPositionNP);
+                if (parkDataType != PARK_SIMPLE)
+                    deleteProperty(ParkPositionNP);
                 deleteProperty(ParkOptionSP);
             }
         }

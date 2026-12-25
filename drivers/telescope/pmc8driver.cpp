@@ -2216,7 +2216,8 @@ bool get_pmc8_coords(int fd, double &ra, double &dec, INDI::Telescope::Telescope
     else
     {
         rc = get_pmc8_position(fd, racounts, deccounts);
-        sop = currentSideOfPier(deccounts);
+        if (rc)
+            sop = currentSideOfPier(deccounts);
     }
 
     if (!rc)

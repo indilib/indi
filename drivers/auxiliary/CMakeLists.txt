@@ -365,7 +365,8 @@ install(TARGETS indi_pegasus_flatmaster RUNTIME DESTINATION bin)
 
 # ########## Pegasus Flatmaster Neo ###############
 SET(pegasus_flatmaster_neo_SRC
-    pegasus_flatmaster_neo.cpp)
+    pegasus_flatmaster_neo.cpp
+    pegasus_wifi.cpp)
 
 add_executable(indi_pegasus_flatmaster_neo ${pegasus_flatmaster_neo_SRC})
 target_link_libraries(indi_pegasus_flatmaster_neo indidriver)
@@ -394,3 +395,11 @@ SET(wake_on_lan_SRC
 add_executable(indi_wake_on_lan ${wake_on_lan_SRC})
 target_link_libraries(indi_wake_on_lan indidriver)
 install(TARGETS indi_wake_on_lan RUNTIME DESTINATION bin)
+
+# ########## Sunobserver eADC ###############
+SET(indi_sunobserver_eadc_SRC
+    sunobserver_eadc.cpp)
+
+add_executable(indi_sunobserver_eadc ${indi_sunobserver_eadc_SRC})
+target_link_libraries(indi_sunobserver_eadc indidriver)
+install(TARGETS indi_sunobserver_eadc RUNTIME DESTINATION bin)

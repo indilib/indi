@@ -273,6 +273,36 @@ void getSexComponentsIID(double value, int *d, int *m, double *s)
         *d *= -1;
 }
 
+void getSexComponentsIIDRounded(double value, int *d, int *m, double *s, int decimals)
+{
+    double scale;
+
+    if (decimals < 0)
+        decimals = 0;
+    else if (decimals > 6)
+        decimals = 6;
+    scale = pow(10.0, decimals);
+
+    *d = (int32_t)fabs(value);
+    *m = (int32_t)((fabs(value) - *d) * 60.0);
+    *s = rint(((fabs(value) - *d) * 60.0 - *m) * 60.0 * scale) / scale;
+
+    // The seconds may round up to 60, carry them as getSexComponents() does
+    if (*s >= 60.0)
+    {
+        *s  = 0;
+        *m += 1;
+    }
+    if (*m >= 60)
+    {
+        *m  = 0;
+        *d += 1;
+    }
+
+    if (value < 0)
+        *d *= -1;
+}
+
 /* fill buf with properly formatted INumber string. return length */
 int numberFormat(char *buf, const char *format, double value)
 {
@@ -681,7 +711,7 @@ int tty_read_section_expanded(int fd, char *buf, char stop_char, long timeout_se
             return err;
         bytesRead = read(fd, readBuffer, 255);
 
-        if (bytesRead < 0)
+        if (bytesRead <= 0)
             return TTY_READ_ERROR;
 
         int *intSizedBuffer = (int *)readBuffer;
@@ -709,7 +739,7 @@ int tty_read_section_expanded(int fd, char *buf, char stop_char, long timeout_se
             return err;
         }
         bytesRead = read(fd, readBuffer, 255);
-        if (bytesRead < 0)
+        if (bytesRead <= 0)
             return TTY_READ_ERROR;
         for (int index = 0; index < bytesRead; index++)
         {
@@ -732,7 +762,7 @@ int tty_read_section_expanded(int fd, char *buf, char stop_char, long timeout_se
             read_char = (uint8_t*)(buf + *nbytes_read);
             bytesRead = read(fd, read_char, 1);
 
-            if (bytesRead < 0)
+            if (bytesRead <= 0)
                 return TTY_READ_ERROR;
 
             if (tty_debug)
@@ -791,7 +821,7 @@ int tty_nread_section_expanded(int fd, char *buf, int nsize, char stop_char, lon
         read_char = (uint8_t*)(buf + *nbytes_read);
         bytesRead = read(fd, read_char, 1);
 
-        if (bytesRead < 0)
+        if (bytesRead <= 0)
             return TTY_READ_ERROR;
 
         if (tty_debug)
@@ -1221,6 +1251,25 @@ int tty_connect(const char *device, int bit_rate, int word_size, int parity, int
 
 #endif
 
+#ifndef _WIN32
+/*
+ * TIOCEXCL sets TTY_EXCLUSIVE on the kernel tty. tty_release() does not clear
+ * that flag; it is dropped only when the tty object is freed. A pty slave stays
+ * allocated while its master is open, and the same flag has been reported to
+ * outlive close() on USB serial. The next open in this process then fails with
+ * EBUSY. Clear exclusive mode before close where the platform has TIOCNXCL.
+ */
+static void tty_clear_exclusive(int fd)
+{
+#ifdef TIOCNXCL
+    if (fd >= 0)
+        ioctl(fd, TIOCNXCL);
+#else
+    (void)fd;
+#endif
+}
+#endif
+
 int tty_disconnect(int fd)
 {
     if (fd == -1)
@@ -1230,6 +1279,8 @@ int tty_disconnect(int fd)
     return TTY_ERRNO;
 #else
     int err;
+
+    tty_clear_exclusive(fd);
     tcflush(fd, TCIOFLUSH);
     err = close(fd);
 
@@ -1428,12 +1479,12 @@ double estimate_field_rotation(double HA, double rate)
 
 double as2rad(double as)
 {
-    return as * M_PI / (60.0*60.0*12.0);
+    return as * M_PI / (60.0 * 60.0 * 180.0);
 }
 
 double rad2as(double rad)
 {
-    return rad * (60.0*60.0*12.0) / M_PI;
+    return rad * (60.0 * 60.0 * 180.0) / M_PI;
 }
 
 double estimate_distance(double parsecs, double parallax_radius)
@@ -1483,7 +1534,7 @@ double calc_photon_flux(double rel_magnitude, double filter_bandwidth, double wa
 
 double calc_rel_magnitude(double photon_flux, double filter_bandwidth, double wavelength, double steradian)
 {
-    return pow(10, 1.0/(photon_flux/(LUMEN(wavelength)*steradian*filter_bandwidth)))/-0.4;
+    return -2.5 * log10(photon_flux / (LUMEN(wavelength) * steradian * filter_bandwidth));
 }
 
 double estimate_absolute_magnitude(double delta_dist, double delta_mag)

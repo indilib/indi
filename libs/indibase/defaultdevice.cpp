@@ -34,6 +34,7 @@
 #include <assert.h>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <pwd.h>
 
 const char *COMMUNICATION_TAB = "Communication";
@@ -1167,9 +1168,28 @@ bool DefaultDevice::initProperties()
     snprintf(interfaceStr, 16, "%d", getDriverInterface());
 
     // Connection Mode
-    d->ConnectionModeSP.onUpdate([d]()
+    d->ConnectionModeSP.onUpdate([this, d]()
     {
         int activeConnectionMode = d->ConnectionModeSP.findOnSwitchIndex();
+
+        // Never change the port under a connected driver.
+        if (isConnected())
+        {
+            auto it = std::find(d->connections.begin(), d->connections.end(), d->activeConnection);
+            int current = (it == d->connections.end()) ? -1 : static_cast<int>(std::distance(d->connections.begin(), it));
+            if (activeConnectionMode != current)
+            {
+                LOG_WARN("Disconnect the device before changing the connection mode.");
+                d->ConnectionModeSP.reset();
+                if (current >= 0)
+                    d->ConnectionModeSP[current].setState(ISS_ON);
+                d->ConnectionModeSP.setState(IPS_ALERT);
+            }
+            else
+                d->ConnectionModeSP.setState(IPS_OK); // same mode re-sent, e.g. by a config load
+            d->ConnectionModeSP.apply();
+            return;
+        }
 
         if (activeConnectionMode >= 0 && activeConnectionMode < static_cast<int>(d->connections.size()))
         {
