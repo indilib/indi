@@ -2328,7 +2328,7 @@ void CCD::addFITSKeywords(CCDChip * targetChip, std::vector<FITSRecord> &fitsKey
 
             double rotationRad = rotation / 180.0 * M_PI;
             fitsKeywords.push_back({"CD1_1", std::cos(rotationRad) * degpix1, 10, "CD1_1"});
-            fitsKeywords.push_back({"CD1_2",-std::sin(rotationRad) * degpix2, 10, "CD1_2"});
+            fitsKeywords.push_back({"CD1_2", -std::sin(rotationRad) * degpix2, 10, "CD1_2"});
             fitsKeywords.push_back({"CD2_1", std::sin(rotationRad) * degpix1, 10, "CD2_1"});
             fitsKeywords.push_back({"CD2_2", std::cos(rotationRad) * degpix2, 10, "CD2_2"});
         }
