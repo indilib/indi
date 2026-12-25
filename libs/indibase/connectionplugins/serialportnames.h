@@ -51,6 +51,14 @@ std::string stableName(const std::string &port, const std::string &root = "");
  */
 std::string nameToSave(const std::string &port, const std::string &root = "");
 
+/**
+ * The other ports a by-id link can stand for: identical adapters (same vendor, product and serial number, or none)
+ * share one by-id link, which points to whichever was found last. So a by-id name saved while such an adapter was
+ * the only one can lead to another device of the same kind once a second one is plugged in. Returns the stable
+ * (by-path) names of the other identical adapters, empty for a by-id link that is still unique and any other port.
+ */
+std::vector<std::string> sharedLinkPorts(const std::string &port, const std::string &root = "");
+
 /** Label for a by-path port, e.g. "USB Serial @ USB 3-1.2.1"; empty for any other port. */
 std::string label(const std::string &port, const std::string &root = "");
 

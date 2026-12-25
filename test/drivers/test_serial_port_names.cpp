@@ -4,7 +4,8 @@
     /dev/ttyUSB<n> numbers change between boots, so a driver that saved /dev/ttyUSB2 can open another device the
     next night. The plugin now lists and saves USB serial ports under names that stay the same: the by-id link for
     an adapter with its own serial number, the by-path link (USB socket) for identical adapters without one (they
-    share a single by-id link). Auto search stays enabled after it found a device, so a moved device is found again.
+    share a single by-id link). Auto search stays enabled for a device found under its USB socket name, so it is
+    found again after it was moved to another socket.
 
     The naming tests use a fake /dev + /sys tree that mirrors a StellarMate with a CP2102N (mount), an FTDI
     (Pegasus PPBA) and two CH340 adapters without serial numbers (RBF Excalibur, Wanderer ETA). The auto search
@@ -182,6 +183,34 @@ TEST(SerialPortNamesTest, sharedSerialNumberUsesUsbSocket)
 
     EXPECT_EQ(SerialPorts::stableName(fake.dev("ttyUSB0"), fake.root()), fake.byPath("3-1"));
     EXPECT_EQ(SerialPorts::stableName(fake.dev("ttyUSB1"), fake.root()), fake.byPath("3-2"));
+}
+
+TEST(SerialPortNamesTest, sharedLinkPortsListsIdenticalAdapters)
+{
+    // A mount on a cheap FTDI clone was saved under its by-id link while it was the only clone. Then a second clone
+    // with the same serial number was plugged in, and udev pointed the link to it.
+    FakeSystem fake;
+    addStellarMate(fake);
+    const char *CLONE_BY_ID = "usb-FTDI_FT232R_USB_UART_A50285BI-if00-port0";
+    fake.addAdapter("ttyUSB4", "3-2", "0403", "6001", "A50285BI", "FT232R USB UART", "");
+    fake.addAdapter("ttyUSB5", "3-4", "0403", "6001", "A50285BI", "FT232R USB UART", CLONE_BY_ID);
+
+    // The link now stands for both clones: the other one is tried under its socket name.
+    const std::vector<std::string> otherClone = {fake.byPath("3-2")};
+    EXPECT_EQ(SerialPorts::sharedLinkPorts(fake.byId(CLONE_BY_ID), fake.root()), otherClone);
+    // The same for the link the two CH340 without serial numbers share.
+    const std::vector<std::string> otherCh340 = {fake.byPath("3-1.2.1")};
+    EXPECT_EQ(SerialPorts::sharedLinkPorts(fake.byId(CH340_BY_ID), fake.root()), otherCh340);
+
+    // A by-id link of an adapter with a unique serial number, socket names, kernel nodes, custom names and a gone
+    // link stand for one device only.
+    fake.link("ttyUSB3", fake.dev("ttyUSB_excalibur"));
+    for (const std::string &port :
+            {
+                fake.byId(MOUNT_BY_ID), fake.byId(PPBA_BY_ID), fake.byPath("3-2"), fake.dev("ttyUSB4"),
+                fake.dev("ttyUSB_excalibur"), fake.byId("usb-gone-if00-port0")
+            })
+        EXPECT_TRUE(SerialPorts::sharedLinkPorts(port, fake.root()).empty()) << port;
 }
 
 TEST(SerialPortNamesTest, singleAdapterWithoutSerialUsesUsbSocket)

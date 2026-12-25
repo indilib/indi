@@ -252,6 +252,28 @@ bool Serial::Connect()
     // cannot close this descriptor a second time.
     Disconnect();
 
+    // A by-id name saved while its adapter was the only one of its kind: once an identical adapter (same serial
+    // number) is plugged in, the link can point to that one instead. Try the identical adapters, also with auto
+    // search off: they are the ports the saved name stands for, no other device is probed. Save the one that
+    // answers under its USB socket, the only name that tells them apart.
+    const std::string configuredPort = PortTP[0].getText();
+    for (const auto &port : SerialPorts::sharedLinkPorts(configuredPort))
+    {
+        LOGF_INFO("%s is shared by identical adapters now, trying %s ...", configuredPort.c_str(), port.c_str());
+        if (Connect(port.c_str(), baud) && processHandshake())
+        {
+            PortTP[0].setText(port);
+            PortTP.apply();
+            if (m_Permission != IP_RO)
+            {
+                m_Device->saveConfig(true, INDI::SP::DEVICE_PORT);
+                m_ConfigPort = port;
+            }
+            return true;
+        }
+        Disconnect();
+    }
+
     // Collect the alternative system ports to try, excluding the port we just attempted.
     std::vector<std::string> systemPorts;
     for (const auto &onePort : m_SystemPorts)

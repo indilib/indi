@@ -205,6 +205,20 @@ std::string nameToSave(const std::string &port, const std::string &root)
     return (isKernelNode(port) || startsWith(port, root + BY_ID)) ? stableName(port, root) : port;
 }
 
+std::vector<std::string> sharedLinkPorts(const std::string &port, const std::string &root)
+{
+    std::vector<std::string> result;
+    const UsbAdapter adapter = usbAdapter(port, root);
+    if (!startsWith(port, root + BY_ID) || !adapter.valid)
+        return result;
+
+    const std::string target = canonical(port);
+    for (const auto &node : nodes(root))
+        if (canonical(node) != target && usbAdapter(node, root).key == adapter.key)
+            result.push_back(stableName(node, root));
+    return result;
+}
+
 std::string label(const std::string &port, const std::string &root)
 {
     if (!startsWith(port, root + BY_PATH))
@@ -267,6 +281,11 @@ std::string stableName(const std::string &port, const std::string &)
 std::string nameToSave(const std::string &port, const std::string &)
 {
     return port;
+}
+
+std::vector<std::string> sharedLinkPorts(const std::string &, const std::string &)
+{
+    return {};
 }
 
 std::string label(const std::string &, const std::string &)
