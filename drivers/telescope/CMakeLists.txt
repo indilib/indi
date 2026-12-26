@@ -319,3 +319,6 @@ target_include_directories(indi_atcs_telescope PRIVATE ${CMAKE_CURRENT_BINARY_DI
 target_link_libraries(indi_atcs_telescope indidriver)
 
 install(TARGETS indi_atcs_telescope RUNTIME DESTINATION bin)
+
+# ########## OnStep X ##########
+add_subdirectory(onstepx)
