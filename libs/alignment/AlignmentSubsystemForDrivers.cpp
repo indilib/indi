@@ -47,7 +47,8 @@ void AlignmentSubsystemForDrivers::ProcessAlignmentNumberProperties(Telescope *p
 void AlignmentSubsystemForDrivers::ProcessAlignmentSwitchProperties(Telescope *pTelescope, const char *name,
         ISState *states, char *names[], int n)
 {
-    MapPropertiesToInMemoryDatabase::ProcessSwitchProperties(pTelescope, name, states, names, n);
+    if (MapPropertiesToInMemoryDatabase::ProcessSwitchProperties(pTelescope, name, states, names, n))
+        Initialise(this);
     MathPluginManagement::ProcessSwitchProperties(pTelescope, name, states, names, n);
 }
 
