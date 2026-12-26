@@ -2171,7 +2171,9 @@ void CCD::addFITSKeywords(CCDChip * targetChip, std::vector<FITSRecord> &fitsKey
 
     if (!std::isnan(RotatorPosition))
     {
-        fitsKeywords.push_back({"ROTSTEPS", RotatorPosition, 0, "Rotator absolute position in steps"});
+        // A step count is a whole number. As a double with no decimals CFITSIO writes one digit: -52462 becomes -5E+04.
+        fitsKeywords.push_back({"ROTSTEPS", static_cast<int64_t>(std::llround(RotatorPosition)),
+                                "Rotator absolute position in steps"});
     }
 
     // JJ ed 2020-03-28
@@ -2326,7 +2328,7 @@ void CCD::addFITSKeywords(CCDChip * targetChip, std::vector<FITSRecord> &fitsKey
 
             double rotationRad = rotation / 180.0 * M_PI;
             fitsKeywords.push_back({"CD1_1", std::cos(rotationRad) * degpix1, 10, "CD1_1"});
-            fitsKeywords.push_back({"CD1_2",-std::sin(rotationRad) * degpix2, 10, "CD1_2"});
+            fitsKeywords.push_back({"CD1_2", -std::sin(rotationRad) * degpix2, 10, "CD1_2"});
             fitsKeywords.push_back({"CD2_1", std::sin(rotationRad) * degpix1, 10, "CD2_1"});
             fitsKeywords.push_back({"CD2_2", std::cos(rotationRad) * degpix2, 10, "CD2_2"});
         }
