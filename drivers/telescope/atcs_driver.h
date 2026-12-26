@@ -147,6 +147,9 @@ class ATCS : public INDI::Telescope
         bool controllerVerifyBlocksSteps();
         void publishStagedNote();
         void publishPecTrained();
+        void resetQuickKey();
+        IPState qKeyState() const;
+        void showQKey(IPState state);
         bool messageWritesStagedSteps(double values[], char *names[], int n) const;
         void clearStepsStage();
         void readBackSteps();
@@ -185,6 +188,7 @@ class ATCS : public INDI::Telescope
         void pushWeather();
         void noteWeatherReject(const atcl::WeatherObservation &obs);
         void publishRefractionUpdate(bool pressure, double mb, bool temperature, double celsius);
+        void switchRefractionToManual();
         void adoptRefractionBaseline();
         const char *refractionSetter(const char *element) const;
 
@@ -328,6 +332,10 @@ class ATCS : public INDI::Telescope
         std::string viewVel_[4];
         std::string velMaxX_;
         std::string velMaxY_;
+        std::string qKey_;
+        /* True when the last KGq1 failed or came back as a name this driver does not publish
+           after a write. An unknown name read at connect leaves this false and the switch Idle. */
+        bool qKeyUnreadable_ = false;
         std::string pointingPath_;
         std::string settingsPath_;
         int pollCount_ = 0;
@@ -447,6 +455,7 @@ class ATCS : public INDI::Telescope
         INDI::PropertyNumber LedNP {1};
         INDI::PropertySwitch HomeConfirmSP {2};
         INDI::PropertyText PecTrainedTP {1};
+        INDI::PropertySwitch QKeySP {0};
 
         enum
         {
