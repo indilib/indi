@@ -488,6 +488,21 @@ IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ADD_TEST(test_wanderer_eta test_wanderer_eta)
 ENDIF()
 
+# WandererCover V5 Basic against a fake cover on a pseudo terminal (openpty).
+IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    ADD_EXECUTABLE(test_wanderer_cover_v5_basic
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/auxiliary/wanderer_cover_v5_basic.cpp"
+        test_wanderer_cover_v5_basic.cpp
+    )
+    TARGET_LINK_LIBRARIES(test_wanderer_cover_v5_basic
+        indidriver
+        util
+        ${GTEST_BOTH_LIBRARIES}
+        ${CMAKE_THREAD_LIBS_INIT}
+    )
+    ADD_TEST(test_wanderer_cover_v5_basic test_wanderer_cover_v5_basic)
+ENDIF()
+
 # Sunobserver eADC against a fake eADC on a pseudo terminal (openpty).
 IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ADD_EXECUTABLE(test_sunobserver_eadc
