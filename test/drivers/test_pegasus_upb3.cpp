@@ -1,11 +1,15 @@
 /*
-    Regression tests for Cycle Power of the Pegasus Ultimate Powerbox v3 driver: only the ports that are on are
-    switched off and on again, each at the power level it had, and a failure is reported.
+    Regression tests for the Pegasus Ultimate Powerbox v3 driver:
+    - Cycle Power: only the ports that are on are switched off and on again, each at the power level it had, and a
+      failure is reported.
+    - Power consumption: a reply that lacks a value is refused.
 
     The driver talks to a fake UPBv3 on a pseudo terminal. Sources of its replies:
     - DOC: Pegasus "Command List for UPBv3" (https://pegasusastro.com/command-list-for-upbv3/). PA reports the PWM duty
       cycle (0-100 %) of the power and dew ports and 0 or 1 for the buck, boost and relay outputs. P[1-6]:n takes
-      0-100 % and is answered with the command. P# is answered with UPBv3_ followed by a unique id and the revision.
+      0-100 % and is answered with the command. PC is answered with four values, which the page does not name.
+      P# is answered with UPBv3_ followed by a unique id and the revision.
+    - DRIVER: the four values of PC are the average amps, amp hours, watt hours and uptime.
     - ASSUMED: replies end with CR LF, and a rejected command is answered with ERR.
 
     SPDX-License-Identifier: GPL-2.0-or-later
@@ -62,6 +66,13 @@ class FakeUPB3
         {
             std::lock_guard<std::mutex> lock(m_Mutex);
             m_StatusReply = reply;
+        }
+
+        // Replies to PC with this text.
+        void setPowerReply(const std::string &reply)
+        {
+            std::lock_guard<std::mutex> lock(m_Mutex);
+            m_PowerReply = reply;
         }
 
         // The device answers this command with ERR and does not carry it out.
@@ -122,6 +133,8 @@ class FakeUPB3
                 if (!m_StatusReply.empty())
                     reply = m_StatusReply;
             }
+            else if (command == "PC" && !m_PowerReply.empty())
+                reply = m_PowerReply;
             else
             {
                 if (isPortCommand(command))
@@ -134,6 +147,7 @@ class FakeUPB3
         std::mutex m_Mutex;
         std::array<int, 6> m_Ports {{0, 0, 0, 0, 0, 0}};
         std::string m_StatusReply;
+        std::string m_PowerReply;
         std::string m_Rejected;
         // Last member: its thread uses the ones above.
         FakeSerialDevice m_Serial;
@@ -165,6 +179,19 @@ class UPB3UnderTest : public PegasusUPB3
         {
             setSwitch("POWER_CYCLE", "POWER_CYCLE_Toggle");
             return PowerCycleAllSP.getState();
+        }
+
+        // One polling cycle, as when the driver's timer fires.
+        void poll()
+        {
+            TimerHit();
+        }
+
+        // Average amps, amp hours and watt hours, as published to the clients.
+        std::vector<double> powerConsumption()
+        {
+            auto property = getNumber("POWER_CONSUMPTION");
+            return {property[0].getValue(), property[1].getValue(), property[2].getValue()};
         }
 
     private:
@@ -261,6 +288,26 @@ TEST_F(PegasusUPB3Test, cyclePowerRestoresPortWhoseOffCommandFailed)
     EXPECT_EQ(driver.cyclePower(), IPS_ALERT);
     EXPECT_EQ(device.portCommands(), (Commands {"P1:0", "P2:0", "P1:100", "P2:50"}));
     EXPECT_EQ(device.ports(), (Ports {{100, 50, 0, 0, 0, 0}}));
+}
+
+// The watt hours are the fourth field, so a reply without them must be refused, not read past its end.
+TEST_F(PegasusUPB3Test, powerDataWithoutWattHoursIsRefused)
+{
+    device.setPowerReply("PC:1.5:2.5:3.5:1000");
+    driver.poll();
+    EXPECT_EQ(driver.powerConsumption(), (std::vector<double> {1.5, 2.5, 3.5}));
+
+    device.setPowerReply("PC:4.5:5.5");
+    driver.poll();
+    EXPECT_EQ(driver.powerConsumption(), (std::vector<double> {1.5, 2.5, 3.5}));
+}
+
+// The uptime is optional: a reply that ends with the watt hours is complete.
+TEST_F(PegasusUPB3Test, powerDataWithoutUptimeIsAccepted)
+{
+    device.setPowerReply("PC:1.5:2.5:3.5");
+    driver.poll();
+    EXPECT_EQ(driver.powerConsumption(), (std::vector<double> {1.5, 2.5, 3.5}));
 }
 
 int main(int argc, char **argv)

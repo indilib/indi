@@ -47,7 +47,7 @@ PegasusUPB3::PegasusUPB3() : INDI::DefaultDevice(),
     INDI::PowerInterface(this),
     INDI::OutputInterface(this)
 {
-    setVersion(1, 1);
+    setVersion(1, 2);
 
     lastSensorData.reserve(25);
     lastPowerData.reserve(5);
@@ -401,7 +401,9 @@ bool PegasusUPB3::getPowerData()
     if (sendCommand("PC", res))
     {
         std::vector<std::string> result = split(res, ":");
-        if (result.size() < 3)
+        // PC response format: PC:<average amps>:<amp hours>:<watt hours>:<uptime>
+        // The uptime is optional below, the other three values are not.
+        if (result.size() < 4)
         {
             LOGF_WARN("Received wrong number (%i) of power data (%s). Retrying...", result.size(), res);
             return false;
