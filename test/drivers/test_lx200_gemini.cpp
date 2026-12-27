@@ -14,6 +14,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <functional>
@@ -47,6 +48,18 @@ class GeminiUnderTest : public LX200Gemini
             double values[] = {5, 40};
             char *names[] = {const_cast<char *>("RA"), const_cast<char *>("DEC")};
             ISNewNumber(getDeviceName(), "EQUATORIAL_EOD_COORD", values, names, 2);
+        }
+
+        void sendSwitch(const char *property, const char *element)
+        {
+            ISState states[] = {ISS_ON};
+            char *names[] = {const_cast<char *>(element)};
+            ISNewSwitch(getDeviceName(), property, states, names, 1);
+        }
+
+        void sendAbort()
+        {
+            sendSwitch("TELESCOPE_ABORT_MOTION", "ABORT");
         }
 
         std::string coordState() const
@@ -96,10 +109,14 @@ class LX200GeminiSlew : public ::testing::Test
                 movements.erase(0, 1);
                 return movement;
             }
+            if (command == ":h?#")
+                return "0";
             if (command.rfind(":Sr", 0) == 0 || command.rfind(":Sd", 0) == 0)
                 return "1";
             if (command == ":MS#")
                 return "0";
+            if (command == ":CM#")
+                return "Synced#";
             if (command == ":GR#")
                 return "05:00:00#";
             if (command == ":GD#")
@@ -118,6 +135,22 @@ class LX200GeminiSlew : public ::testing::Test
             std::lock_guard<std::mutex> lock(mutex);
             movements = next;
             lastMovement = last;
+        }
+
+        int received(const std::string &command)
+        {
+            const auto commands = mount.commands();
+            return std::count(commands.begin(), commands.end(), command);
+        }
+
+        // Counts the commands that begin like this. A native command ends with a checksum.
+        int receivedLike(const std::string &begin)
+        {
+            const auto commands = mount.commands();
+            return std::count_if(commands.begin(), commands.end(), [&](const std::string & command)
+            {
+                return command.rfind(begin, 0) == 0;
+            });
         }
 
         // Polls until the driver reacts. The limit is only there to end a failing test.
@@ -302,6 +335,56 @@ TEST_F(LX200GeminiSlew, Stalls)
     EXPECT_EQ(driver.TrackState, INDI::Telescope::SCOPE_IDLE);
     EXPECT_EQ(driver.coordState(), "Idle");
     EXPECT_EQ(driver.trackingRequests, 0);
+}
+
+// What clients send while the mount slews. Recorded on a G11 with a Gemini-2: with ">131:" (sidereal tracking) on its way the
+// right ascension axis crawls on and never arrives.
+class LX200GeminiCommandsInSlew : public LX200GeminiSlew
+{
+    protected:
+        void SetUp() override
+        {
+            startSlew();
+            setMovements("", 'S');
+            driver.ReadScopeStatus();
+            expectSlewing();
+        }
+};
+
+TEST_F(LX200GeminiCommandsInSlew, DISABLED_TrackingIsNotSwitched)
+{
+    driver.sendSwitch("TELESCOPE_TRACK_STATE", "TRACK_ON");
+    expectSlewing();
+    driver.sendSwitch("TELESCOPE_TRACK_STATE", "TRACK_OFF");
+    expectSlewing();
+    driver.sendSwitch("TELESCOPE_TRACK_MODE", "TRACK_LUNAR");
+    driver.ReadScopeStatus();
+    expectSlewing();
+    EXPECT_EQ(receivedLike(">13"), 0);
+}
+
+TEST_F(LX200GeminiCommandsInSlew, DISABLED_MountIsNotSynced)
+{
+    driver.sendSwitch("ON_COORD_SET", "SYNC");
+    driver.sendGoto();
+    driver.ReadScopeStatus();
+    expectSlewing();
+    EXPECT_EQ(received(":CM#"), 0);
+    EXPECT_EQ(received(":MS#"), 1);
+}
+
+// Ekos can send the same goto twice. An abort then ends the slew, and the tracking can be switched off.
+TEST_F(LX200GeminiCommandsInSlew, DISABLED_AbortEndsARepeatedSlew)
+{
+    driver.sendGoto();
+    driver.sendAbort();
+    EXPECT_EQ(driver.TrackState, INDI::Telescope::SCOPE_TRACKING);
+
+    driver.ReadScopeStatus();
+    driver.sendSwitch("TELESCOPE_TRACK_STATE", "TRACK_OFF");
+    driver.ReadScopeStatus();
+    EXPECT_EQ(driver.TrackState, INDI::Telescope::SCOPE_IDLE);
+    EXPECT_EQ(receivedLike(">135:"), 1);
 }
 
 }
