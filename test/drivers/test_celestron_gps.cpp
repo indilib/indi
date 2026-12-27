@@ -74,9 +74,14 @@ class FakeHandController
         std::atomic<bool> slewing {false};
         // Track mode answered to "t", the last one set with "T": 0 off, 1 Alt-Az, 2 EQ-N, 3 EQ-S.
         std::atomic<char> trackingMode {1};
+        // While true, the slew commands get no reply, so they fail when the driver's read times out (5 s).
+        std::atomic<bool> ignoreSlews {false};
 
         std::string reply(const std::string &command)
         {
+            if (ignoreSlews && (command[0] == 'r' || command[0] == 'b'))
+                return "";
+
             switch (command[0])
             {
                 case 'K':
@@ -274,6 +279,21 @@ class CelestronGPSTest : public ::testing::Test
         {
             driver.setSwitch("CONNECTION", "DISCONNECT");
         }
+
+        // The driver shows IDLE, and the next poll starts neither the custom rates nor the mount's own tracking.
+        void expectIdleAfterPoll()
+        {
+            EXPECT_EQ(driver.trackState(), INDI::Telescope::SCOPE_IDLE);
+            device.clear();
+            ASSERT_TRUE(driver.ReadScopeStatus());
+            for (const auto &command : device.commands())
+            {
+                EXPECT_NE(command[0], 'T') << "the poll changed the mount's tracking";
+                const bool axisRateCommand = command[0] == 'P' && (command[3] == 0x06 || command[3] == 0x07);
+                EXPECT_FALSE(axisRateCommand) << "the poll sent an axis rate";
+            }
+            EXPECT_EQ(driver.trackState(), INDI::Telescope::SCOPE_IDLE);
+        }
 };
 
 }
@@ -408,17 +428,7 @@ TEST_F(CelestronGPSTest, abortingASecondGotoDoesNotRestartCustomTracking)
 
     driver.setSwitch("TELESCOPE_ABORT_MOTION", "ABORT");
     handController.slewing = false;
-    EXPECT_EQ(driver.trackState(), INDI::Telescope::SCOPE_IDLE);
-
-    device.clear();
-    ASSERT_TRUE(driver.ReadScopeStatus());
-    for (const auto &command : device.commands())
-    {
-        EXPECT_NE(command[0], 'T') << "the poll after Abort changed the mount's tracking";
-        const bool axisRateCommand = command[0] == 'P' && (command[3] == 0x06 || command[3] == 0x07);
-        EXPECT_FALSE(axisRateCommand) << "the poll after Abort sent an axis rate";
-    }
-    EXPECT_EQ(driver.trackState(), INDI::Telescope::SCOPE_IDLE);
+    expectIdleAfterPoll();
 }
 
 TEST_F(CelestronGPSTest, abortingAParkThatInterruptedCustomTrackingEndsIdle)
@@ -430,6 +440,32 @@ TEST_F(CelestronGPSTest, abortingAParkThatInterruptedCustomTrackingEndsIdle)
 
     driver.setSwitch("TELESCOPE_ABORT_MOTION", "ABORT");
     EXPECT_EQ(driver.trackState(), INDI::Telescope::SCOPE_IDLE);
+}
+
+// The custom rates are stopped before the slew command is sent. When that command fails, nothing tracks any more.
+TEST_F(CelestronGPSTest, failedGotoThatInterruptedCustomTrackingEndsIdle)
+{
+    driver.startCustomTracking(60, 30);
+    handController.ignoreSlews = true;
+    driver.gotoRaDec(6.1, 22.5);
+    expectIdleAfterPoll();
+}
+
+TEST_F(CelestronGPSTest, failedParkThatInterruptedCustomTrackingEndsIdle)
+{
+    driver.startCustomTracking(60, 30);
+    handController.ignoreSlews = true;
+    driver.setSwitch("TELESCOPE_PARK", "PARK");
+    expectIdleAfterPoll();
+}
+
+// A failed GoTo leaves the mount's own tracking alone.
+TEST_F(CelestronGPSTest, failedGotoKeepsTheMountTracking)
+{
+    ASSERT_EQ(driver.trackState(), INDI::Telescope::SCOPE_TRACKING);
+    handController.ignoreSlews = true;
+    driver.gotoRaDec(6.1, 22.5);
+    EXPECT_EQ(driver.trackState(), INDI::Telescope::SCOPE_TRACKING);
 }
 
 // Without this the motors keep running with no client in control, and after reconnecting the driver shows IDLE.

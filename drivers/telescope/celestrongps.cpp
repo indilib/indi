@@ -616,6 +616,9 @@ bool CelestronGPS::Goto(double ra, double dec)
     if (driver.slew_radec(targetRA + SlewOffsetRa, targetDEC, usePreciseCoords) == false)
     {
         LOG_ERROR("Failed to slew telescope in RA/DEC.");
+        // the custom rates are already stopped, nothing tracks any more
+        if (customTrackingInterrupted)
+            TrackState = SCOPE_IDLE;
         return false;
     }
 
@@ -1729,6 +1732,10 @@ bool CelestronGPS::Park()
         LOG_INFO("Parking is in progress...");
         return true;
     }
+
+    // the custom rates are already stopped, nothing tracks any more
+    if (customTrackingInterrupted)
+        TrackState = SCOPE_IDLE;
 
     return false;
 }
