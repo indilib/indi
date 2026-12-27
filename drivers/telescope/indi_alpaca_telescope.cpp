@@ -36,7 +36,7 @@ alpacaTelescopeDriver::alpacaTelescopeDriver()
 {
     DBG_SCOPE = static_cast<uint32_t>(INDI::Logger::getInstance().addDebugLevel("Scope Verbose", "SCOPE"));
 
-    setVersion(1, 2);
+    setVersion(1, 3);
     SetTelescopeCapability(
         TELESCOPE_CAN_GOTO |
         TELESCOPE_CAN_SYNC |
@@ -526,7 +526,17 @@ bool alpacaTelescopeDriver::ReadScopeStatus()
     if (sendAlpacaGET("/atpark", response) && response.contains("Value"))
     {
         bool parked = response["Value"].get<bool>();
-        if (parked != isParked)
+        if (TrackState == SCOPE_PARKING)
+        {
+            // ASCOM: AtPark can turn true while the mount still moves; the park is complete once Slewing is false too.
+            if (parked && !isSlewing)
+            {
+                isParked = true;
+                SetParked(true);
+                LOG_INFO("Parking complete - telescope at park position");
+            }
+        }
+        else if (parked != isParked)
         {
             isParked = parked;
             SetParked(isParked);
@@ -536,13 +546,7 @@ bool alpacaTelescopeDriver::ReadScopeStatus()
     // Update telescope state
     if (TrackState == SCOPE_PARKING)
     {
-        // If we're parking and slewing stopped, we've reached park position
-        if (!isSlewing)
-        {
-            TrackState = SCOPE_PARKED;
-            LOG_INFO("Parking complete - telescope at park position");
-        }
-        // else keep SCOPE_PARKING state while slewing to park position
+        // Keep the parking state until the device reports that it is parked (above).
     }
     else if (isSlewing)
         TrackState = SCOPE_SLEWING;
@@ -623,13 +627,7 @@ bool alpacaTelescopeDriver::Abort()
 {
     nlohmann::json request, response;
 
-    // Check if we're parking - parking cannot be aborted via AbortSlew
-    if (TrackState == SCOPE_PARKING)
-    {
-        LOG_WARN("Cannot abort parking operation - park must complete");
-        return false;
-    }
-
+    // ASCOM: AbortSlew "stops any motion in progress: slewing, parking, find-home, and move-axis".
     if (!sendAlpacaPUT("/abortslew", request, response))
     {
         LOG_ERROR("Failed to abort");
@@ -662,11 +660,9 @@ bool alpacaTelescopeDriver::Park()
         return false;
     }
 
-    // Mark as parked - set state to PARKED not PARKING since command is sent
-    isParked = true;
-    SetParked(true);
-    TrackState = SCOPE_PARKED;
-    LOG_INFO("Park command sent - telescope parked");
+    // Park is asynchronous: ReadScopeStatus() reports the telescope as parked once the device does.
+    TrackState = SCOPE_PARKING;
+    LOG_INFO("Parking is in progress...");
 
     return true;
 }

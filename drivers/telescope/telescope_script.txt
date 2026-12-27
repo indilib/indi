@@ -4,6 +4,8 @@ This is python scripts used to test INDI Telescope Scripting Gateway. The defaul
 
 All scripts except for status.py are called only when related driver property is set. status.py is called periodically and is supposed to create file with name submitted as parameter containing single line with 3 number: 0/1 for unparked/parked, ra and dec as floats.
 
+The park script must not return before the telescope has stopped at its park position. The driver reports the telescope as parked as soon as the script exits with 0, and a dome or roof may then close.
+
 ---------- connect.py --------------
 I
 #!/usr/bin/python

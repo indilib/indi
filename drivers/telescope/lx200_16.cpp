@@ -31,6 +31,8 @@
 
 LX200_16::LX200_16() : LX200GPS()
 {
+    setVersion(2, 3);
+
     MaxReticleFlashRate = 3;
 }
 
@@ -120,6 +122,15 @@ bool LX200_16::ISNewNumber(const char *dev, const char *name, double values[], c
         {
             int i = 0, nset = 0;
 
+            // A goto must not override a park in progress. The park carries on.
+            if (TrackState == SCOPE_PARKING)
+            {
+                LOG_WARN("Mount is parking. Abort parking before issuing any motion/sync commands.");
+                HorizontalCoordsNP.s = IPS_ALERT;
+                IDSetNumber(&HorizontalCoordsNP, nullptr);
+                return false;
+            }
+
             for (nset = i = 0; i < n; i++)
             {
                 INumber *horp = IUFindNumber(&HorizontalCoordsNP, names[i]);
@@ -200,6 +211,13 @@ bool LX200_16::ISNewSwitch(const char *dev, const char *name, ISState *states, c
         if (!strcmp(name, HomeSearchSP.name))
         {
             int ret = 0;
+
+            if (TrackState == SCOPE_PARKING)
+            {
+                LOG_ERROR("Cannot home while parking.");
+                IDSetSwitch(&HomeSearchSP, nullptr);
+                return true;
+            }
 
             IUResetSwitch(&HomeSearchSP);
             IUUpdateSwitch(&HomeSearchSP, states, names, n);

@@ -52,7 +52,7 @@ LX200_OnStep::LX200_OnStep() : LX200Generic(), WI(this), RotatorInterface(this)
     currentCatalog    = LX200_STAR_C;
     currentSubCatalog = 0;
 
-    setVersion(1, 35);   // don't forget to update libindi/drivers.xml
+    setVersion(1, 36);   // don't forget to update libindi/drivers.xml
 
     setLX200Capability(LX200_HAS_TRACKING_FREQ | LX200_HAS_SITES | LX200_HAS_ALIGNMENT_TYPE | LX200_HAS_PULSE_GUIDING |
                        LX200_HAS_PRECISE_TRACKING_FREQ);
@@ -812,6 +812,15 @@ bool LX200_OnStep::ISNewNumber(const char *dev, const char *name, double values[
                     }
                 }
 
+                // A goto or sync must not override a park in progress. The park carries on.
+                if (TrackState == SCOPE_PARKING)
+                {
+                    LOG_WARN("Mount is parking. Abort parking before issuing any motion/sync commands.");
+                    EqNP.setState(IPS_BUSY);
+                    EqNP.apply();
+                    return false;
+                }
+
                 // Check if it can sync
                 if (Telescope::CanSync())
                 {
@@ -1238,6 +1247,14 @@ bool LX200_OnStep::ISNewSwitch(const char *dev, const char *name, ISState *state
         //Next one modification of inditelescope.cpp function
         if (TrackStateSP.isNameMatch(name))
         {
+            // As in the base class: changing the tracking must not override a park in progress.
+            if (TrackState == SCOPE_PARKING)
+            {
+                LOG_WARN("Telescope is parking, abort parking before changing tracking.");
+                TrackStateSP.apply();
+                return false;
+            }
+
             //             int previousState = IUFindOnSwitchIndex(&TrackStateSP);
             TrackStateSP.update(states, names, n);
             int targetState = TrackStateSP.findOnSwitchIndex();
@@ -1752,6 +1769,15 @@ bool LX200_OnStep::ISNewSwitch(const char *dev, const char *name, ISState *state
         // Alignment
         if (OSNAlignSP.isNameMatch(name))
         {
+            // Like a sync, an alignment must not interfere with a park in progress.
+            if (TrackState == SCOPE_PARKING)
+            {
+                LOG_WARN("Mount is parking. Abort parking before issuing any motion/sync commands.");
+                OSNAlignSP.setState(IPS_ALERT);
+                OSNAlignSP.apply();
+                return false;
+            }
+
             OSNAlignSP.update(states, names, n);
             index = OSNAlignSP.findOnSwitchIndex();
             //NewGeometricAlignment

@@ -21,6 +21,7 @@
 #pragma once
 
 #include "lx200generic.h"
+#include "parkmonitor.h"
 
 
 
@@ -57,6 +58,9 @@ class ioptronHC8406 : public LX200Generic
         virtual bool Park() override;
         virtual bool UnPark() override;
         virtual bool sendScopeTime() override;
+
+        // The mount doesn't report when it has reached the park position.
+        ParkMonitor m_ParkMonitor;
     private:
         int setioptronHC8406StandardProcedure(int fd, const char *data);
         int ioptronHC8406SyncCMR(char *matchedObject);

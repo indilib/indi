@@ -110,7 +110,7 @@ socat  -v  PTY,link=/tmp/serial,wait-slave,raw /dev/ttyUSB0,raw
 
 ioptronHC8406::ioptronHC8406()
 {
-    setVersion(1, 4);
+    setVersion(1, 5);
     setLX200Capability(LX200_HAS_FOCUS | LX200_HAS_PULSE_GUIDING);
     SetTelescopeCapability(TELESCOPE_CAN_PARK | TELESCOPE_CAN_SYNC | TELESCOPE_CAN_GOTO |
                            TELESCOPE_CAN_ABORT | TELESCOPE_HAS_TIME | TELESCOPE_HAS_LOCATION |
@@ -820,11 +820,15 @@ bool ioptronHC8406::Park()
     int nbytes_write = 0;
 
     if ((error_type = tty_write_string(PortFD, ":KA#", &nbytes_write)) != TTY_OK)
-        return error_type;
+    {
+        LOG_ERROR("Parking failed.");
+        return false;
+    }
     tcflush(PortFD, TCIFLUSH);
     DEBUG(DBG_SCOPE, "CMD <:KA#>");
 
     TrackState = SCOPE_PARKING;
+    m_ParkMonitor.reset();
     LOG_INFO("Parking is in progress...");
 
     return true;
@@ -893,15 +897,6 @@ bool ioptronHC8406::ReadScopeStatus()
             }
         }
     }
-    else if (TrackState == SCOPE_PARKING)
-    {
-        // isSlewComplete() not work because is base on actual RA/DEC vs target RA/DEC. DO ALWAYS
-        if (true || isSlewComplete())
-        {
-            SetParked(true);
-            TrackState = SCOPE_PARKED;
-        }
-    }
 
     if (getLX200RA(PortFD, &currentRA) < 0 || getLX200DEC(PortFD, &currentDEC) < 0)
     {
@@ -910,6 +905,10 @@ bool ioptronHC8406::ReadScopeStatus()
         EqNP.apply();
         return false;
     }
+
+    // The mount reports neither slewing nor parked, and isSlewComplete() compares the position with the goto target.
+    if (TrackState == SCOPE_PARKING && m_ParkMonitor.hasStopped(currentRA, currentDEC))
+        SetParked(true);
 
     NewRaDec(currentRA, currentDEC);
 

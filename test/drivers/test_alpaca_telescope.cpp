@@ -9,6 +9,9 @@
     reply to SiteElevation. The site latitude and longitude are made up. The S50 reports three tracking rates; that
     they are Sidereal, Lunar and Solar, and that Sidereal is selected, is assumed.
 
+    Parking follows the ASCOM text of the same interface, not a recording: Park is asynchronous, AtPark can turn true
+    before Slewing turns false, and AbortSlew stops a park as well.
+
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 
@@ -94,6 +97,12 @@ class FakeAlpacaTelescope
             return m_Port;
         }
 
+        void set(const std::string &property, const nlohmann::json &value)
+        {
+            std::lock_guard<std::mutex> lock(m_Mutex);
+            m_Values[property] = value;
+        }
+
         std::vector<std::string> requests()
         {
             std::lock_guard<std::mutex> lock(m_Mutex);
@@ -137,6 +146,10 @@ class FakeAlpacaTelescope
             m_Requests.push_back(req.path);
             if (property == "connected" && req.has_param("Connected"))
                 m_Values["connected"] = req.get_param_value("Connected") == "true";
+            else if (property == "park")
+                m_Values["slewing"] = true;
+            else if (property == "abortslew")
+                m_Values["slewing"] = false;
             res.set_content(reply(transaction(req)).dump(), "application/json; charset=utf-8");
         }
 
@@ -180,6 +193,21 @@ class AlpacaTelescopeUnderTest : public alpacaTelescopeDriver
             char connect[] = "CONNECT", disconnect[] = "DISCONNECT";
             char *connectionNames[2] = {connect, disconnect};
             ISNewSwitch(getDeviceName(), "CONNECTION", connection, connectionNames, 2);
+        }
+
+        void sendSwitch(const char *property, const char *element)
+        {
+            ISState states[] = {ISS_ON};
+            char *names[] = {const_cast<char *>(element)};
+            ISNewSwitch(getDeviceName(), property, states, names, 1);
+        }
+
+        // Polls the telescope; returns the state of TELESCOPE_PARK, e.g. "PARK/Ok".
+        std::string pollPark()
+        {
+            ReadScopeStatus();
+            auto park = getSwitch("TELESCOPE_PARK");
+            return std::string(park.findOnSwitch() ? park.findOnSwitch()->getName() : "none") + "/" + park.getStateAsString();
         }
 
         void setDeviceNumber(double value)
@@ -440,6 +468,49 @@ TEST_F(AlpacaDeviceNumberTest, rejectsOutOfRangeDeviceNumberWithoutSaving)
     auto number = restored.getNumber("DEVICE_NUMBER");
     ASSERT_TRUE(number.isValid());
     EXPECT_DOUBLE_EQ(number[0].getValue(), 1);
+}
+
+// Domes and roofs may close as soon as the telescope is reported as parked. The driver reported it right after the command.
+TEST(AlpacaParkTest, isParkedOnlyOnceTheTelescopeHasArrived)
+{
+    FakeAlpacaTelescope telescope(2);
+    AlpacaTelescopeUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(telescope.port()));
+
+    driver.sendSwitch("TELESCOPE_PARK", "PARK");
+    EXPECT_EQ(driver.pollPark(), "PARK/Busy");
+    telescope.set("atpark", true);
+    EXPECT_EQ(driver.pollPark(), "PARK/Busy");
+    telescope.set("slewing", false);
+    EXPECT_EQ(driver.pollPark(), "PARK/Ok");
+    driver.disconnect();
+}
+
+TEST(AlpacaParkTest, stoppedShortOfTheParkPositionIsNotParked)
+{
+    FakeAlpacaTelescope telescope(2);
+    AlpacaTelescopeUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(telescope.port()));
+
+    driver.sendSwitch("TELESCOPE_PARK", "PARK");
+    telescope.set("slewing", false);
+    EXPECT_EQ(driver.pollPark(), "PARK/Busy");
+    driver.disconnect();
+}
+
+TEST(AlpacaParkTest, abortStopsThePark)
+{
+    FakeAlpacaTelescope telescope(2);
+    AlpacaTelescopeUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(telescope.port()));
+
+    driver.sendSwitch("TELESCOPE_PARK", "PARK");
+    driver.sendSwitch("TELESCOPE_ABORT_MOTION", "ABORT");
+    const auto requests = telescope.requests();
+    ASSERT_FALSE(requests.empty());
+    EXPECT_EQ(requests.back(), "/api/v1/telescope/0/abortslew");
+    EXPECT_NE(driver.pollPark(), "PARK/Ok");
+    driver.disconnect();
 }
 
 int main(int argc, char **argv)

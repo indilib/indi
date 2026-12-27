@@ -1014,6 +1014,12 @@ class Telescope : public DefaultDevice
         void triggerSnoop(const char *driverName, const char *propertyName);
         void generateCoordSet();
 
+        /// True while the mount is on its way to the park position.
+        bool isParking() const;
+
+        /// After an abort, go back to the track state from before the slew or park.
+        void restoreTrackState();
+
         /**
          * @brief LoadParkXML Read and process park XML data.
          * @return error string if there is problem opening the file
