@@ -56,6 +56,7 @@ class LX200Gemini : public LX200Generic
 
         virtual bool Park()override ;
         virtual bool UnPark() override;
+        virtual bool Abort() override;
 
         virtual bool SetTrackMode(uint8_t mode) override;
         virtual bool SetTrackEnabled(bool enabled) override;

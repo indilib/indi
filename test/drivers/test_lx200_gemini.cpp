@@ -351,7 +351,7 @@ class LX200GeminiCommandsInSlew : public LX200GeminiSlew
         }
 };
 
-TEST_F(LX200GeminiCommandsInSlew, DISABLED_TrackingIsNotSwitched)
+TEST_F(LX200GeminiCommandsInSlew, TrackingIsNotSwitched)
 {
     driver.sendSwitch("TELESCOPE_TRACK_STATE", "TRACK_ON");
     expectSlewing();
@@ -363,7 +363,7 @@ TEST_F(LX200GeminiCommandsInSlew, DISABLED_TrackingIsNotSwitched)
     EXPECT_EQ(receivedLike(">13"), 0);
 }
 
-TEST_F(LX200GeminiCommandsInSlew, DISABLED_MountIsNotSynced)
+TEST_F(LX200GeminiCommandsInSlew, MountIsNotSynced)
 {
     driver.sendSwitch("ON_COORD_SET", "SYNC");
     driver.sendGoto();
@@ -374,7 +374,7 @@ TEST_F(LX200GeminiCommandsInSlew, DISABLED_MountIsNotSynced)
 }
 
 // Ekos can send the same goto twice. An abort then ends the slew, and the tracking can be switched off.
-TEST_F(LX200GeminiCommandsInSlew, DISABLED_AbortEndsARepeatedSlew)
+TEST_F(LX200GeminiCommandsInSlew, AbortEndsARepeatedSlew)
 {
     driver.sendGoto();
     driver.sendAbort();

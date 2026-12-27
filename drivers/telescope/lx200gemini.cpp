@@ -74,7 +74,7 @@
 
 LX200Gemini::LX200Gemini()
 {
-    setVersion(1, 9);
+    setVersion(1, 11);
 
     setLX200Capability(LX200_HAS_SITES | LX200_HAS_PULSE_GUIDING);
 
@@ -1129,6 +1129,26 @@ bool LX200Gemini::ISNewSwitch(const char *dev, const char *name, ISState *states
 {
     if (dev != nullptr && strcmp(dev, getDeviceName()) == 0)
     {
+        // A tracking command breaks a slew: the right ascension axis crawls on and never arrives. Ekos sends it when it
+        // starts to guide, even during a flip.
+        if (TrackState == SCOPE_SLEWING && TrackStateSP.isNameMatch(name))
+        {
+            const char *requested = IUFindOnSwitchName(states, names, n);
+            if (requested != nullptr && TrackStateSP[TRACK_ON].isNameMatch(requested))
+                LOG_INFO("The mount is slewing. It tracks at the end of the slew.");
+            else
+                LOG_WARN("The mount is slewing. Abort the slew before switching the tracking off.");
+            TrackStateSP.apply();
+            return true;
+        }
+
+        if (TrackState == SCOPE_SLEWING && TrackModeSP.isNameMatch(name))
+        {
+            LOG_WARN("The mount is slewing. Abort the slew before changing the tracking mode.");
+            TrackModeSP.apply();
+            return true;
+        }
+
         if (!strcmp(name, StartupModeSP.name))
         {
             IUUpdateSwitch(&StartupModeSP, states, names, n);
@@ -1407,6 +1427,14 @@ bool LX200Gemini::ISNewNumber(const char *dev, const char *name, double values[]
 {
     if (dev != nullptr && strcmp(dev, getDeviceName()) == 0)
     {
+        // The position would be wrong by the way the mount goes on meanwhile
+        if (TrackState == SCOPE_SLEWING && EqNP.isNameMatch(name) && CoordSP.isSwitchOn("SYNC"))
+        {
+            LOG_WARN("The mount is slewing. Sync it when it has come to rest.");
+            EqNP.apply();
+            return false;
+        }
+
         char valueString[16] = {0};
         snprintf(valueString, 16, "%2.0f", values[0]);
 
@@ -1522,7 +1550,8 @@ bool LX200Gemini::ISNewNumber(const char *dev, const char *name, double values[]
             }
 
             GuidingSpeedNP.s       = IPS_OK;
-            IDSetNumber(&GuidingSpeedNP, "Guiding speed set to RA:%f DEC:%f",  GuidingSpeedN[GUIDING_WE].value, GuidingSpeedN[GUIDING_NS].value);
+            IDSetNumber(&GuidingSpeedNP, "Guiding speed set to RA:%f DEC:%f",  GuidingSpeedN[GUIDING_WE].value,
+                        GuidingSpeedN[GUIDING_NS].value);
 
             return true;
         }
@@ -2271,6 +2300,15 @@ bool LX200Gemini::getGeminiProperty(uint32_t propertyNumber, char* value)
 int LX200Gemini::SendPulseCmd(int8_t direction, uint32_t duration_msec)
 {
     return ::SendPulseCmd(PortFD, direction, duration_msec, true, 1000);
+}
+
+bool LX200Gemini::Abort()
+{
+    // After a goto during a slew, or a park during a slew, the base class would go back to slewing
+    if (RememberTrackState == SCOPE_SLEWING)
+        RememberTrackState = SCOPE_TRACKING;
+
+    return LX200Generic::Abort();
 }
 
 bool LX200Gemini::Flip(double ra, double dec)
