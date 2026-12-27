@@ -74,7 +74,7 @@
 
 LX200Gemini::LX200Gemini()
 {
-    setVersion(1, 8);
+    setVersion(1, 9);
 
     setLX200Capability(LX200_HAS_SITES | LX200_HAS_PULSE_GUIDING);
 
@@ -1759,12 +1759,12 @@ bool LX200Gemini::checkConnection()
 
 bool LX200Gemini::isSlewComplete()
 {
-    LX200Gemini::MovementState movementState = getMovementState();
+    return isStationary(getMovementState());
+}
 
-    if (movementState == TRACKING || movementState == GUIDING || movementState == NO_MOVEMENT)
-        return true;
-    else
-        return false;
+bool LX200Gemini::isStationary(MovementState movementState)
+{
+    return movementState == TRACKING || movementState == GUIDING || movementState == NO_MOVEMENT;
 }
 
 bool LX200Gemini::ReadScopeStatus()
@@ -1779,13 +1779,38 @@ bool LX200Gemini::ReadScopeStatus()
 
     if (TrackState == SCOPE_SLEWING)
     {
-        updateMovementState();
+        // Everything below must rely on the same reading: the movement can change between two queries.
+        MovementState movementState = getMovementState();
+
+        // No movement doesn't end the slew yet: just after the goto command the mount may not have started to move.
+        // It keeps its tracking mode across a slew, so if it was not tracking before, it has to be told to track.
+        // An idle mount is not polled, so wait here until it confirms, and give up only if it never does.
+        if (movementState != NO_MOVEMENT)
+            resetNoMovement();
+        else
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (noMovementSince == std::chrono::steady_clock::time_point {})
+                noMovementSince = now;
+
+            if (now - noMovementSince < std::chrono::seconds(GEMINI_TIMEOUT))
+                movementState = SLEWING;
+            else if (!trackingRequested)
+            {
+                SetTrackEnabled(true);
+                trackingRequested = true;
+                noMovementSince = now;
+                movementState = SLEWING;
+            }
+        }
+
+        updateTrackState(movementState);
 
         EqNP.setState(IPS_BUSY);
         EqNP.apply();
 
         // Check if LX200 is done slewing
-        if (isSlewComplete())
+        if (isStationary(movementState))
         {
             // Set slew mode to "Centering"
             SlewRateSP.reset();
@@ -1795,13 +1820,12 @@ bool LX200Gemini::ReadScopeStatus()
             EqNP.setState(IPS_OK);
             EqNP.apply();
 
-            if (TrackState == SCOPE_IDLE)
-            {
-                SetTrackEnabled(true);
-                updateMovementState();
-            }
+            resetNoMovement();
 
-            LOG_INFO("Slew is complete. Tracking...");
+            if (TrackState == SCOPE_TRACKING)
+                LOG_INFO("Slew is complete. Tracking...");
+            else
+                LOG_WARN("Slew is complete, but the mount does not track.");
         }
     }
     else if (TrackState == SCOPE_PARKING)
@@ -2001,10 +2025,19 @@ void LX200Gemini::setTrackState(INDI::Telescope::TelescopeStatus state)
         TrackState = state;
 }
 
+void LX200Gemini::resetNoMovement()
+{
+    noMovementSince = {};
+    trackingRequested = false;
+}
+
 void LX200Gemini::updateMovementState()
 {
-    LX200Gemini::MovementState movementState = getMovementState();
+    updateTrackState(getMovementState());
+}
 
+void LX200Gemini::updateTrackState(MovementState movementState)
+{
     switch (movementState)
     {
         case NO_MOVEMENT:
@@ -2376,6 +2409,7 @@ bool LX200Gemini::GotoInternal(double ra, double dec, bool flip)
     }
 
     TrackState = SCOPE_SLEWING;
+    resetNoMovement();
     //EqNP.s     = IPS_BUSY;
 
     LOGF_INFO("%s to RA: %s - DEC: %s", flip ? "Flipping" : "Slewing", RAStr, DecStr);

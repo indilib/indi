@@ -188,6 +188,22 @@ IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ADD_TEST(test_mount_park_override test_mount_park_override)
 ENDIF()
 
+# The Losmandy Gemini driver lives in indi_lx200generic as well.
+ADD_EXECUTABLE(test_lx200_gemini
+    ${LX200GENERIC_SOURCES}
+    test_lx200_gemini.cpp
+)
+IF(NOT CMAKE_SYSTEM_NAME MATCHES "OpenBSD|FreeBSD|Darwin")
+    TARGET_COMPILE_DEFINITIONS(test_lx200_gemini PRIVATE -D_XOPEN_SOURCE=600 -D_POSIX_C_SOURCE=200809L)
+ENDIF()
+TARGET_LINK_LIBRARIES(test_lx200_gemini
+    indidriver
+    util
+    ${GTEST_BOTH_LIBRARIES}
+    ${CMAKE_THREAD_LIBS_INIT}
+)
+ADD_TEST(test_lx200_gemini test_lx200_gemini)
+
 # The Pegasus NYX-101 driver lives in indi_lx200generic as well.
 ADD_EXECUTABLE(test_lx200_pegasus_nyx101
     ${LX200GENERIC_SOURCES}
