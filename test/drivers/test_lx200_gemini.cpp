@@ -489,7 +489,7 @@ TEST_F(LX200GeminiStall, SlewArrives)
 }
 
 // Clients react to the failure at once, so it is not shown while an axis still moves.
-TEST_F(LX200GeminiStall, DISABLED_FailureIsShownWhenTheMountIsAtRest)
+TEST_F(LX200GeminiStall, FailureIsShownWhenTheMountIsAtRest)
 {
     stall();
     // The other axis slows down by itself, or runs on
@@ -506,7 +506,7 @@ TEST_F(LX200GeminiStall, DISABLED_FailureIsShownWhenTheMountIsAtRest)
 
 // Recorded on 2026-12-27: the display says "RA Stall!" for longer than ":Gv#" reports it, but a stop command replaces it with
 // "Interrupted!".
-TEST_F(LX200GeminiStall, DISABLED_DisplayIsReadOnceBeforeTheStop)
+TEST_F(LX200GeminiStall, DisplayIsReadOnceBeforeTheStop)
 {
     driver.updateProperties();
     startMoving();
@@ -523,7 +523,7 @@ TEST_F(LX200GeminiStall, DISABLED_DisplayIsReadOnceBeforeTheStop)
 }
 
 // Clients can look at the state rarely, and none may take the slew for a complete one.
-TEST_F(LX200GeminiStall, DISABLED_FailureIsShownUntilTheNextCommand)
+TEST_F(LX200GeminiStall, FailureIsShownUntilTheNextCommand)
 {
     expectClearedBy("TELESCOPE_ABORT_MOTION", "ABORT");
     expectClearedBy("TELESCOPE_TRACK_STATE", "TRACK_ON");
@@ -537,7 +537,7 @@ TEST_F(LX200GeminiStall, DISABLED_FailureIsShownUntilTheNextCommand)
     EXPECT_EQ(received(":CM#"), 1);
 }
 
-TEST_F(LX200GeminiStall, DISABLED_NextSlewArrives)
+TEST_F(LX200GeminiStall, NextSlewArrives)
 {
     stallAndRest();
     startMoving();
@@ -548,7 +548,7 @@ TEST_F(LX200GeminiStall, DISABLED_NextSlewArrives)
 }
 
 // Ekos ignores a failure during a flip and waits for the tracking.
-TEST_F(LX200GeminiStall, DISABLED_FailedFlipGoesBackToTracking)
+TEST_F(LX200GeminiStall, FailedFlipGoesBackToTracking)
 {
     driver.sendSwitch("ON_COORD_SET", "FLIP");
     stall();
@@ -559,7 +559,7 @@ TEST_F(LX200GeminiStall, DISABLED_FailedFlipGoesBackToTracking)
 }
 
 // The report of the stall was missed, or the mount was stopped at the hand controller.
-TEST_F(LX200GeminiStall, DISABLED_SlewThatEndedElsewhereFails)
+TEST_F(LX200GeminiStall, SlewThatEndedElsewhereFails)
 {
     startMoving();
     poll('T', ENDED);
@@ -569,7 +569,7 @@ TEST_F(LX200GeminiStall, DISABLED_SlewThatEndedElsewhereFails)
 }
 
 // Recorded on 2026-12-25: declination stalled, right ascension went on at centering speed, past the target, until a stop.
-TEST_F(LX200GeminiStall, DISABLED_CreepingAxisIsStopped)
+TEST_F(LX200GeminiStall, CreepingAxisIsStopped)
 {
     startMoving();
     status = ENDED;
@@ -584,7 +584,7 @@ TEST_F(LX200GeminiStall, DISABLED_CreepingAxisIsStopped)
     expectFailed();
 }
 
-TEST_F(LX200GeminiStall, DISABLED_MountThatDoesNotStopIsReported)
+TEST_F(LX200GeminiStall, MountThatDoesNotStopIsReported)
 {
     startMoving();
     EXPECT_GT(pollWhileSlewing('C', ENDED), std::chrono::seconds(10));
@@ -593,7 +593,7 @@ TEST_F(LX200GeminiStall, DISABLED_MountThatDoesNotStopIsReported)
 }
 
 // For example at the safety limit. A tracking command would not bring it to the target.
-TEST_F(LX200GeminiStall, DISABLED_SlewWithoutMovementFails)
+TEST_F(LX200GeminiStall, SlewWithoutMovementFails)
 {
     startMoving();
     pollWhileSlewing('N', MOVING);
@@ -625,7 +625,7 @@ TEST_F(LX200GeminiStall, SeparateReadingsAreNoStall)
 }
 
 // The mount stalls, and before the driver knows it, a client sends a new goto. The old report must not end the new slew.
-TEST_F(LX200GeminiStall, DISABLED_OldReportDoesNotEndANewSlew)
+TEST_F(LX200GeminiStall, OldReportDoesNotEndANewSlew)
 {
     startMoving();
     startSlew();
@@ -641,7 +641,7 @@ TEST_F(LX200GeminiStall, DISABLED_OldReportDoesNotEndANewSlew)
 }
 
 // From here on: commands of clients between the stall and the moment when the failure is shown
-TEST_F(LX200GeminiStall, DISABLED_NewSlewReplacesTheStalledOne)
+TEST_F(LX200GeminiStall, NewSlewReplacesTheStalledOne)
 {
     stall();
     EXPECT_FALSE(endsWithin(std::chrono::seconds(2), 'S', ENDED));
@@ -657,7 +657,7 @@ TEST_F(LX200GeminiStall, DISABLED_NewSlewReplacesTheStalledOne)
     EXPECT_EQ(received(":MS#"), 2);
 }
 
-TEST_F(LX200GeminiStall, DISABLED_AbortEndsTheStalledSlew)
+TEST_F(LX200GeminiStall, AbortEndsTheStalledSlew)
 {
     stall();
     driver.sendAbort();
@@ -668,7 +668,7 @@ TEST_F(LX200GeminiStall, DISABLED_AbortEndsTheStalledSlew)
 }
 
 // Without a target the mount goes nowhere, and tracking is no arrival.
-TEST_F(LX200GeminiStall, DISABLED_RefusedSlewStaysFailed)
+TEST_F(LX200GeminiStall, RefusedSlewStaysFailed)
 {
     onTarget = false;
     gotoReply = '6';
@@ -681,7 +681,7 @@ TEST_F(LX200GeminiStall, DISABLED_RefusedSlewStaysFailed)
 }
 
 // The driver has stopped the first one for it.
-TEST_F(LX200GeminiStall, DISABLED_RefusedSlewEndsTheOneBefore)
+TEST_F(LX200GeminiStall, RefusedSlewEndsTheOneBefore)
 {
     startMoving();
     gotoReply = '6';

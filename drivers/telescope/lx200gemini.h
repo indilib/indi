@@ -284,4 +284,25 @@ class LX200Gemini : public LX200Generic
         // Since when the mount has reported nothing but no movement during a slew, or since it was told to track.
         // Not set while it moves.
         std::chrono::steady_clock::time_point noMovementSince {};
+
+        bool hasGotoEnded();
+        double getDistanceToTarget() const;
+        // The current line of the mount's display. It tells of a stall for longer than ":Gv#".
+        std::string getDisplay();
+        // Tells an arrival from a slew that ended elsewhere, with the movement as SLEWING until that is certain. Returns
+        // false if the position can't be read.
+        bool checkGoto(bool gotoEnded, MovementState &movementState);
+
+        // The last slew that the driver started. A failed one is shown until the next command for the mount.
+        enum class GotoState
+        {
+            NONE,
+            SLEW,
+            FLIP,
+            FAILED
+        };
+        GotoState gotoState { GotoState::NONE };
+        // Since when the mount has stood still, or reported that the slew has ended, away from the target
+        std::chrono::steady_clock::time_point endedSince {};
+        std::string offTargetDisplay;
 };
