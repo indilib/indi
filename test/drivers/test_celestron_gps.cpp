@@ -155,6 +155,15 @@ std::string axisStop(uint8_t device)
     return std::string(command, 8);
 }
 
+// The mount's own solar (0xfffe) or lunar (0xfffd) rate on the RA motor, reversed in the south.
+std::string mountRate(uint8_t code, bool south)
+{
+    const char command[8] = {'P', 3, 0x10, static_cast<char>(south ? 0x07 : 0x06), static_cast<char>(0xff),
+                             static_cast<char>(code), 0, 0
+                            };
+    return std::string(command, 8);
+}
+
 std::string trackMode(char mode)
 {
     return std::string("T") + mode;
@@ -615,6 +624,45 @@ TEST_F(CelestronGPSTest, failedStartOfCustomTrackingStopsBothMotors)
     EXPECT_EQ(commands[0], axisRate(0x10, 0));
     EXPECT_EQ(commands[1], axisRate(0x11, 0));
     expectIdleAfterPoll();
+}
+
+// A rate selected while tracking is off is sent when tracking is switched on, and again after a GoTo.
+TEST_F(CelestronGPSTest, equatorialMountsGetTheSelectedRateWhenTrackingStarts)
+{
+    for (char equatorial = 2; equatorial <= 3; equatorial++)
+    {
+        const bool south = equatorial == 3;
+        reconnect(equatorial);
+        driver.setSwitch("TELESCOPE_TRACK_STATE", "TRACK_OFF");
+        driver.setSwitch("TELESCOPE_TRACK_MODE", "TRACK_LUNAR");
+        device.clear();
+        driver.setSwitch("TELESCOPE_TRACK_STATE", "TRACK_ON");
+        EXPECT_EQ(device.commands(), std::vector<std::string>({trackMode(equatorial), mountRate(0xfd, south)}));
+        EXPECT_EQ(driver.trackState(), INDI::Telescope::SCOPE_TRACKING);
+
+        handController.slewing = true;
+        driver.gotoRaDec(6.1, 22.5);
+        handController.slewing = false;
+        device.clear();
+        ASSERT_TRUE(driver.ReadScopeStatus());
+        const std::vector<std::string> commands = device.commands();
+        auto modeOn = std::find(commands.begin(), commands.end(), trackMode(equatorial));
+        ASSERT_GE(commands.end() - modeOn, 2);
+        EXPECT_EQ(*(modeOn + 1), mountRate(0xfd, south));
+
+        driver.setSwitch("TELESCOPE_TRACK_STATE", "TRACK_OFF");
+        driver.setSwitch("TELESCOPE_TRACK_MODE", "TRACK_SOLAR");
+        device.clear();
+        driver.setSwitch("TELESCOPE_TRACK_STATE", "TRACK_ON");
+        EXPECT_EQ(device.commands(), std::vector<std::string>({trackMode(equatorial), mountRate(0xfe, south)}));
+
+        // Sidereal is what the mount starts with: only the track mode is sent.
+        driver.setSwitch("TELESCOPE_TRACK_STATE", "TRACK_OFF");
+        driver.setSwitch("TELESCOPE_TRACK_MODE", "TRACK_SIDEREAL");
+        device.clear();
+        driver.setSwitch("TELESCOPE_TRACK_STATE", "TRACK_ON");
+        EXPECT_EQ(device.commands(), std::vector<std::string>({trackMode(equatorial)}));
+    }
 }
 
 // Connecting and loading the configuration must not move the mount. A configuration saved with Custom selected

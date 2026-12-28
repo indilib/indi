@@ -2179,7 +2179,16 @@ bool CelestronGPS::SetTrackEnabled(bool enabled)
     if (!enabled && customTrackingActive && !stopCustomTracking())
         return false;
 
-    return setCelestronTrackMode(enabled ? fwInfo.celestronTrackMode : CTM_OFF);
+    if (!setCelestronTrackMode(enabled ? fwInfo.celestronTrackMode : CTM_OFF))
+        return false;
+
+    // the mount starts tracking at the sidereal rate, send the selected one again
+    const int mode = TrackModeSP.findOnSwitchIndex();
+    const bool equatorial = fwInfo.celestronTrackMode == CTM_EQN || fwInfo.celestronTrackMode == CTM_EQS;
+    if (enabled && equatorial && (mode == TRACK_SOLAR || mode == TRACK_LUNAR))
+        return SetTrackMode(mode);
+
+    return true;
     //return setTrackMode(enabled ? static_cast<CELESTRON_TRACK_MODE>(IUFindOnSwitchIndex(&TrackModeSP)+1) : TRACKING_OFF);
 }
 
