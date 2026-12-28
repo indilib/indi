@@ -403,7 +403,9 @@ bool CelestronGPS::updateProperties()
         if (fwInfo.Version != "Invalid")
             defineProperty(&FirmwareTP);
 
-        canGetAzAlt = checkMinVersion(1.2, "Az/Alt coordinates");
+        // On an equatorial mount these are the axis positions, not azimuth and altitude.
+        // The mount does not report its type while its tracking is off.
+        canGetAzAlt = checkMinVersion(1.2, "Az/Alt coordinates") && (ctm == CTM_OFF || ctm == CTM_ALTAZ);
         if (canGetAzAlt)
             defineProperty(HorizontalCoordsNP);
 
@@ -797,7 +799,8 @@ bool CelestronGPS::ReadScopeStatus()
         if (driver.get_azalt(&currentAZ, &currentALT, usePreciseCoords))
         {
             HorizontalCoordsNP[0].setValue(currentAZ);
-            HorizontalCoordsNP[1].setValue(currentALT);
+            // the mount reports 0-360 degrees, below the horizon is 270-360
+            HorizontalCoordsNP[1].setValue(currentALT > 180 ? currentALT - 360 : currentALT);
             HorizontalCoordsNP.setState(IPS_OK);
         }
         else
@@ -2215,10 +2218,17 @@ bool CelestronGPS::startCustomTracking()
     if (!driver.set_track_mode(CTM_OFF))
         return false;
 
-    if (!setAxisRates(TrackRateNP[AXIS_RA].getValue(), TrackRateNP[AXIS_DE].getValue()))
-        return false;
-
+    // set before sending the rates: if a motor started and can't be stopped, Abort and Disconnect try again
     customTrackingActive = true;
+    if (!setAxisRates(TrackRateNP[AXIS_RA].getValue(), TrackRateNP[AXIS_DE].getValue()))
+    {
+        stopCustomTracking();
+        // the mount's own tracking is off as well
+        if (TrackState == SCOPE_TRACKING)
+            TrackState = SCOPE_IDLE;
+        return false;
+    }
+
     customTrackingInterrupted = false;
     // also when called at the end of a slew or on unpark, not only from TELESCOPE_TRACK_STATE
     TrackState = SCOPE_TRACKING;
@@ -2229,7 +2239,10 @@ bool CelestronGPS::startCustomTracking()
 
 bool CelestronGPS::stopCustomTracking()
 {
-    if (!driver.set_custom_track_rate(0, 0))
+    // always stop both motors, also when the first one does not answer
+    const bool raStopped = driver.set_axis_rate(CELESTRON_DEV_RA, 0);
+    const bool deStopped = driver.set_axis_rate(CELESTRON_DEV_DEC, 0);
+    if (!raStopped || !deStopped)
         return false;
 
     customTrackingActive = false;

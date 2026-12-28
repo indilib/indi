@@ -76,10 +76,16 @@ class FakeHandController
         std::atomic<char> trackingMode {1};
         // While true, the slew commands get no reply, so they fail when the driver's read times out (5 s).
         std::atomic<bool> ignoreSlews {false};
+        // The variable-rate commands to this motor (0x10 RA/Az, 0x11 Dec/Alt) get no reply either.
+        std::atomic<char> silentMotor {0};
+        // Az/Alt answered to "z".
+        std::atomic<const char *> azAlt {"40000000,20000000#"};     // Az 90 degrees, Alt 45 degrees
 
         std::string reply(const std::string &command)
         {
             if (ignoreSlews && (command[0] == 'r' || command[0] == 'b'))
+                return "";
+            if (command[0] == 'P' && command[2] == silentMotor && (command[3] == 0x06 || command[3] == 0x07))
                 return "";
 
             switch (command[0])
@@ -107,7 +113,7 @@ class FakeHandController
                 case 'e':
                     return "40000000,10000000#";                // RA 6 h, Dec 22.5 degrees
                 case 'z':
-                    return "40000000,20000000#";                // Az 90 degrees, Alt 45 degrees
+                    return azAlt.load();
                 case 'L':
                     return slewing ? "1#" : "0#";
                 case 'p':
@@ -245,6 +251,11 @@ class CelestronUnderTest : public CelestronGPS
             return TrackRateNP[axis].getValue();
         }
 
+        bool hasHorizontalCoords()
+        {
+            return getNumber("HORIZONTAL_COORD").isValid();
+        }
+
         double horizontal(int element) const
         {
             return HorizontalCoordsNP[element].getValue();
@@ -280,6 +291,16 @@ class CelestronGPSTest : public ::testing::Test
             driver.setSwitch("CONNECTION", "DISCONNECT");
         }
 
+        // Connect again with the hand controller in another track mode: 0 off, 1 Alt-Az, 2 EQ-N, 3 EQ-S.
+        void reconnect(char trackingMode)
+        {
+            driver.setSwitch("CONNECTION", "DISCONNECT");
+            handController.trackingMode = trackingMode;
+            driver.setSwitch("CONNECTION", "CONNECT");
+            ASSERT_TRUE(driver.isConnected());
+            device.clear();
+        }
+
         // The driver shows IDLE, and the next poll starts neither the custom rates nor the mount's own tracking.
         void expectIdleAfterPoll()
         {
@@ -310,6 +331,34 @@ TEST_F(CelestronGPSTest, offersCustomTrackingAndReadsAzAlt)
     EXPECT_NE(std::find(commands.begin(), commands.end(), "z"), commands.end()) << "HORIZONTAL_COORD was not read";
     EXPECT_NEAR(driver.horizontal(0), 90.0, 1e-6);
     EXPECT_NEAR(driver.horizontal(1), 45.0, 1e-6);
+}
+
+// The mount answers 0-360 degrees: F0000000 is 337.5, which is 22.5 degrees below the horizon.
+TEST_F(CelestronGPSTest, altitudeBelowTheHorizonIsNegative)
+{
+    handController.azAlt = "40000000,F0000000#";
+    ASSERT_TRUE(driver.ReadScopeStatus());
+    EXPECT_NEAR(driver.horizontal(0), 90.0, 1e-6);
+    EXPECT_NEAR(driver.horizontal(1), -22.5, 1e-6);
+}
+
+// On an equatorial mount the axis positions are not azimuth and altitude. With its tracking off the mount does not
+// report its type, and the property stays available.
+TEST_F(CelestronGPSTest, horizontalCoordsAreNotOfferedOnEquatorialMounts)
+{
+    EXPECT_TRUE(driver.hasHorizontalCoords());
+    for (char equatorial = 2; equatorial <= 3; equatorial++)
+    {
+        reconnect(equatorial);
+        EXPECT_FALSE(driver.hasHorizontalCoords());
+        ASSERT_TRUE(driver.ReadScopeStatus());
+        const std::vector<std::string> commands = device.commands();
+        EXPECT_EQ(std::find(commands.begin(), commands.end(), "z"), commands.end());
+    }
+    reconnect(0);
+    EXPECT_TRUE(driver.hasHorizontalCoords());
+    reconnect(1);
+    EXPECT_TRUE(driver.hasHorizontalCoords());
 }
 
 TEST_F(CelestronGPSTest, customTrackingSwitchesMountTrackingOffAndSendsTheAxisRates)
@@ -526,6 +575,46 @@ TEST_F(CelestronGPSTest, manualMotionResumesTheReversedRARateInTheSouth)
     device.clear();
     driver.moveWE(false);
     EXPECT_EQ(device.commands(), std::vector<std::string>({axisStop(0x10), axisRate(0x10, -60)}));
+}
+
+// Otherwise the Dec/Alt motor keeps running with no client in control.
+TEST_F(CelestronGPSTest, disconnectStopsTheSecondMotorWhenTheFirstDoesNotAnswer)
+{
+    driver.startCustomTracking(1800, 900);
+    handController.silentMotor = 0x10;
+
+    device.clear();
+    driver.setSwitch("CONNECTION", "DISCONNECT");
+    EXPECT_FALSE(driver.isConnected());
+    EXPECT_EQ(device.commands(), std::vector<std::string>({axisRate(0x10, 0), axisRate(0x11, 0)}));
+}
+
+// The mount tracks by itself and Custom is selected. The RA/Az motor starts, the Dec/Alt motor does not answer: both are
+// stopped, and nothing tracks any more. As the Dec/Alt stop got no answer either, Abort sends the stops again.
+TEST_F(CelestronGPSTest, failedStartOfCustomTrackingStopsBothMotors)
+{
+    driver.setTrackRates(60, 30);
+    handController.silentMotor = 0x11;
+
+    device.clear();
+    driver.setSwitch("TELESCOPE_TRACK_MODE", "TRACK_CUSTOM");
+    std::vector<std::string> commands = device.commands();
+    ASSERT_EQ(commands.size(), 5u);
+    EXPECT_EQ(commands[0], trackMode(0));
+    EXPECT_EQ(commands[1], axisRate(0x10, 60));
+    EXPECT_EQ(commands[2], axisRate(0x11, 30));
+    EXPECT_EQ(commands[3], axisRate(0x10, 0));
+    EXPECT_EQ(commands[4], axisRate(0x11, 0));
+    EXPECT_EQ(driver.trackState(), INDI::Telescope::SCOPE_IDLE);
+
+    handController.silentMotor = 0;
+    device.clear();
+    driver.setSwitch("TELESCOPE_ABORT_MOTION", "ABORT");
+    commands = device.commands();
+    ASSERT_GE(commands.size(), 2u);
+    EXPECT_EQ(commands[0], axisRate(0x10, 0));
+    EXPECT_EQ(commands[1], axisRate(0x11, 0));
+    expectIdleAfterPoll();
 }
 
 // Connecting and loading the configuration must not move the mount. A configuration saved with Custom selected
