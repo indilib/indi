@@ -29,6 +29,8 @@
       - updatePolarError: :GX02#/:GX03#
       - Refine Polar Align: :MP# (one unframed digit like :MS#), refused on
         non-equatorial mounts, during a model build, and with no polar error
+      - While the mount parks, Start, Accept Star and Refine Polar Align send
+        nothing and raise an alert; Write to EEPROM still works
 */
 
 #include <defaultdevice.h>
@@ -266,6 +268,49 @@ TEST_F(AlignmentTest, RefineRefusedOnANonEquatorialMount)
 {
     EXPECT_TRUE(press("OSX_POLAR_REFINE", "REFINE"));
     EXPECT_TRUE(m_fw.commands().empty());
+}
+
+TEST_F(AlignmentTest, RefusedWhileParking)
+{
+    // A park in progress carries on: these would slew or change the model.
+    m_align.m_equatorial = true;
+    m_fw.setResponse(":GX02", "120#");
+    m_fw.setResponse(":GX03", "-45#");
+    m_align.setParkingCheck([]()
+    {
+        return true;
+    });
+
+    EXPECT_TRUE(press("OSX_ALIGN_CONTROL", "START"));
+    EXPECT_EQ(m_align.m_controlSP.getState(), IPS_ALERT);
+    EXPECT_EQ(m_align.m_controlSP.findOnSwitchIndex(), -1);
+    EXPECT_TRUE(press("OSX_ALIGN_CONTROL", "ACCEPT"));
+    EXPECT_EQ(m_align.m_controlSP.getState(), IPS_ALERT);
+    EXPECT_TRUE(press("OSX_POLAR_REFINE", "REFINE"));
+    EXPECT_EQ(m_align.m_refineSP.getState(), IPS_ALERT);
+    EXPECT_TRUE(m_fw.commands().empty());
+}
+
+TEST_F(AlignmentTest, WriteStillWorksWhileParking)
+{
+    m_align.setParkingCheck([]()
+    {
+        return true;
+    });
+    m_fw.setResponse(":AW", "1");
+    EXPECT_TRUE(press("OSX_ALIGN_WRITE", "WRITE"));
+    EXPECT_TRUE(m_fw.received(":AW"));
+}
+
+TEST_F(AlignmentTest, StartWorksWhenNotParking)
+{
+    m_align.setParkingCheck([]()
+    {
+        return false;
+    });
+    m_fw.setResponse(":A1", "1");
+    EXPECT_TRUE(press("OSX_ALIGN_CONTROL", "START"));
+    EXPECT_TRUE(m_fw.received(":A1"));
 }
 
 int main(int argc, char **argv)

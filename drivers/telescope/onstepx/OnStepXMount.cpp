@@ -68,6 +68,10 @@ OnStepXMount::OnStepXMount() : INDI::GuiderInterface(this),
     {
         return m_modelBuilder.isBuilding();
     });
+    m_alignment.setParkingCheck([this]()
+    {
+        return TrackState == SCOPE_PARKING;
+    });
     m_modelBuilder.setDevice(this);
     m_core.setDevice(this);
     m_guide.setDevice(this);

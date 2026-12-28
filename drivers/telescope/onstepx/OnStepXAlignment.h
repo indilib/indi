@@ -24,6 +24,9 @@
                  model-builder session runs, and when no polar error has been
                  measured (both terms 0 or unreadable).
 
+    While the mount parks, Start, Accept Star and Refine Polar Align are
+    refused, as INDI::Telescope refuses gotos and syncs: the park carries on.
+
     INDI Properties (Alignment tab):
       OSX_ALIGN_STARS    IP_RW  ISR_1OFMANY  9 switches: "1 Star" .. "9 Stars"
       OSX_ALIGN_CONTROL  IP_RW  ISR_ATMOST1  2 switches: "Start" / "Accept Star"
@@ -66,6 +69,12 @@ class OnStepXAlignment
             m_modelBuildActive = std::move(check);
         }
 
+        // Returns true while the mount is parking.
+        void setParkingCheck(std::function<bool()> check)
+        {
+            m_parking = std::move(check);
+        }
+
         // Called from ISNewSwitch
         bool handleSwitch(const char *name, ISState *states, char *names[], int n);
 
@@ -97,6 +106,11 @@ class OnStepXAlignment
 
         bool m_equatorial { false };
         std::function<bool()> m_modelBuildActive;
+        std::function<bool()> m_parking;
+
+        // Refuses a command while the mount parks: logs a warning and sets
+        // the property to Alert.  Returns true when it refused.
+        bool refuseWhileParking(INDI::PropertySwitch &property);
 
         bool startAlignment(int stars);
         bool acceptStar();

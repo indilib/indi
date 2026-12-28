@@ -118,6 +118,8 @@ bool OnStepXAlignment::handleSwitch(const char *name, ISState *states, char *nam
     // Start / Accept
     if (m_controlSP.isNameMatch(name))
     {
+        if (refuseWhileParking(m_controlSP))
+            return true;
         m_controlSP.update(states, names, n);
         int idx = m_controlSP.findOnSwitchIndex();
         bool ok = false;
@@ -154,6 +156,8 @@ bool OnStepXAlignment::handleSwitch(const char *name, ISState *states, char *nam
     // Refine polar alignment
     if (m_refineSP.isNameMatch(name))
     {
+        if (refuseWhileParking(m_refineSP))
+            return true;
         m_refineSP.update(states, names, n);
         const bool ok = refinePolarAlign();
         m_refineSP.reset();
@@ -163,6 +167,21 @@ bool OnStepXAlignment::handleSwitch(const char *name, ISState *states, char *nam
     }
 
     return false;
+}
+
+// ---------------------------------------------------------------------------
+// refuseWhileParking — like a goto or sync, an alignment star or a polar
+// refine slew must not interfere with a park in progress.
+// ---------------------------------------------------------------------------
+bool OnStepXAlignment::refuseWhileParking(INDI::PropertySwitch &property)
+{
+    if (!m_parking || !m_parking())
+        return false;
+    LOG_WARN("Mount is parking. Abort parking before issuing any motion/sync commands.");
+    property.reset();
+    property.setState(IPS_ALERT);
+    property.apply();
+    return true;
 }
 
 // ---------------------------------------------------------------------------
