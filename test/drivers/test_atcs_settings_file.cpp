@@ -16,6 +16,7 @@
     Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
 */
 
+#include "atcl_commands.h"
 #include "atcl_settings_file.h"
 
 #include <gtest/gtest.h>
@@ -236,6 +237,33 @@ TEST(SettingsLoad, StopsWhenTheControllerAsksAQuestion)
     EXPECT_TRUE(result.stopped);
     EXPECT_EQ(ctl.writes.size(), 2u);
     EXPECT_EQ(result.changed.size(), 2u);
+}
+
+TEST(QuickKey, NamesMatchTheControllerAndTheSettingsFile)
+{
+    EXPECT_STREQ(atcl::kGetQuickKey, "KGq1");
+    EXPECT_STREQ(atcl::kSetQuickKey, "KSq1");
+    EXPECT_EQ(atcl::kQuickKeyFunctionCount, 24);
+    EXPECT_STREQ(atcl::kQuickKeyFunctions[0], "CalFromEnc");
+    EXPECT_EQ(atcl::quickKeyIndex("CalFromEnc"), 0);
+    EXPECT_EQ(atcl::quickKeyIndex("DriftToggle"), 2);
+    EXPECT_EQ(atcl::quickKeyIndex("Wobble"), 23);
+    EXPECT_EQ(atcl::quickKeyIndex("hunt"), -1);
+    EXPECT_EQ(atcl::quickKeyIndex("DriftToggle "), -1);
+    EXPECT_EQ(atcl::quickKeyIndex(""), -1);
+    EXPECT_EQ(atcl::quickKeyIndex(nullptr), -1);
+    EXPECT_EQ(atcl::quickKeyIndex("NotAFunction"), -1);
+    EXPECT_EQ(atcl::fileGetter(atcl::kSetQuickKey), std::string(atcl::kGetQuickKey));
+
+    int slots = 0;
+    for (const atcl::FileSetting &entry : atcl::kFileSettings)
+    {
+        const std::string set = entry.set;
+        if (set.size() == 4 && set.compare(0, 3, "KSq") == 0 && set[3] >= '1' && set[3] <= '7')
+            ++slots;
+    }
+    /* Maestro's save lists all seven slots. The Q Key switch writes only KSq1. */
+    EXPECT_EQ(slots, 7);
 }
 
 TEST(SettingsLoad, SendsALineItCannotReadFirst)

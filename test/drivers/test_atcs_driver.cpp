@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <sstream>
 #include <mutex>
 #if defined(__APPLE__) || defined(__OpenBSD__) || defined(__NetBSD__)
 #include <util.h>
@@ -34,6 +35,7 @@
 
 #include "indilogger.h"
 #include "lilxml.h"
+#include "drivers/telescope/atcl_commands.h"
 #include "drivers/telescope/atcl_format.h"
 #include "drivers/telescope/atcl_steps.h"
 #include "drivers/telescope/atcs_driver.h"
@@ -143,11 +145,26 @@ class FakeATCS
             m_Commands.clear();
         }
 
-        /* The next command with this mnemonic is answered with NACK and is not stored. */
+        /* The next commands with this mnemonic are answered with NACK and are not stored. */
         void rejectMnemonic(const std::string &mnemonic)
         {
             std::lock_guard<std::mutex> lock(m_Mutex);
             m_Reject = mnemonic;
+        }
+
+        void setQuickKey(int index, const std::string &value)
+        {
+            std::lock_guard<std::mutex> lock(m_Mutex);
+            if (index >= 0 && index < 7)
+                m_Quick[index] = value;
+        }
+
+        /* KGq1 returns this text instead of the stored slot, including an empty string. */
+        void setQuickKeyRead(const std::string &value)
+        {
+            std::lock_guard<std::mutex> lock(m_Mutex);
+            m_QuickRead = value;
+            m_QuickReadOn = true;
         }
 
     private:
@@ -243,6 +260,9 @@ class FakeATCS
                     m_StepsX = param;
                 else if (mnemonic == "MSsy")
                     m_StepsY = param;
+                else if (!reject && mnemonic.size() == 4 && mnemonic.compare(0, 3, "KSq") == 0 &&
+                         mnemonic[3] >= '1' && mnemonic[3] <= '7')
+                    m_Quick[mnemonic[3] - '1'] = param;
 
                 if (reject)
                 {
@@ -280,6 +300,16 @@ class FakeATCS
                     data = m_StepsX, isData = true;
                 else if (mnemonic == "MGsy")
                     data = m_StepsY, isData = true;
+                else if (mnemonic.size() == 4 && mnemonic.compare(0, 3, "KGq") == 0 && mnemonic[3] >= '1' &&
+                         mnemonic[3] <= '7')
+                {
+                    const int slot = mnemonic[3] - '1';
+                    if (slot == 0 && m_QuickReadOn)
+                        data = m_QuickRead;
+                    else
+                        data = m_Quick[slot];
+                    isData = !data.empty();
+                }
                 else
                 {
                     /* Pointing getters are plain numbers. A setter's text is what its getter returns. */
@@ -334,6 +364,10 @@ class FakeATCS
         bool m_AnswerTrained {true};
         std::string m_Slew {"No"};
         std::string m_View {"3"};
+        /* PrimeTCS-Ui 4.00.103 settings save: KSq1..7. The driver only uses slot 1. */
+        std::string m_Quick[7] {"DriftToggle", "GoToLast", "Mark", "Return", "TimeStamp", "GoToAnchor", "CalFromEnc"};
+        std::string m_QuickRead;
+        bool m_QuickReadOn {false};
         /* Comma thousands, the shape MGsx uses in a Maestro settings file. */
         std::string m_StepsX {"48,384,000"};
         std::string m_StepsY {"48,384,000"};
@@ -586,6 +620,8 @@ TEST(ATCSDriverTest, connectAndConfigLoadDoNotMoveOrRewrite)
 
     const std::vector<AtclCommand> writes = matching(duringLoad, {"MSpe", "KSsl", "KCsl", "KScv"});
     EXPECT_TRUE(writes.empty()) << "Unchanged PEC or slew/view rate was rewritten:" << describe(writes);
+    EXPECT_TRUE(matching(duringSession, {"KSq1", "KSq2", "KSq3", "KSq4", "KSq5", "KSq6", "KSq7"}).empty())
+            << "Connect or config load wrote a quick key:" << describe(duringSession);
 
     EXPECT_FALSE(driver.publishedPecOn());
     EXPECT_EQ(driver.publishedSlewIndex(), 2);
@@ -624,6 +660,8 @@ TEST(ATCSDriverTest, configLoadWritesPecAndSlewWhenTheyDiffer)
 
     EXPECT_TRUE(driver.publishedPecOn());
     EXPECT_EQ(driver.publishedSlewIndex(), 0);
+    EXPECT_TRUE(matching(duringLoad, {"KSq1", "KSq2", "KSq3", "KSq4", "KSq5", "KSq6", "KSq7"}).empty())
+            << "Config load wrote a quick key:" << describe(duringLoad);
 }
 
 // 48,384,000 steps/rev running 0.4% fast: round(48384000 / 1.004) = 48191235.
@@ -1247,11 +1285,12 @@ TEST(ATCSDriverTest, propertyLabelsFitTheClient)
         if (group != nullptr && name != nullptr && std::strcmp(group, "ATCS Setup") == 0)
             setupOrder.push_back(name);
     }
-    ASSERT_GE(setupOrder.size(), 4u);
+    ASSERT_GE(setupOrder.size(), 5u);
     EXPECT_EQ(setupOrder[0], "ATCS_SETUP_ARM");
     EXPECT_EQ(setupOrder[1], "ATCS_SETTINGS_FILE");
     EXPECT_EQ(setupOrder[2], "ATCS_SETTINGS_FILE_ACTION");
-    EXPECT_EQ(setupOrder[3], "ATCS_MOTOR_VALUES");
+    EXPECT_EQ(setupOrder[3], "ATCS_Q_KEY");
+    EXPECT_EQ(setupOrder[4], "ATCS_MOTOR_VALUES");
     EXPECT_STREQ(driver.getSwitch("ATCS_HOME_CONFIRM")[1].getLabel(), "I am at the telescope");
     EXPECT_STREQ(driver.getSwitch("ATCS_ALIGNMENT_ACTIONS")[3].getLabel(), "Align from starting position");
     EXPECT_STREQ(driver.getSwitch("ATCS_REFRACTION_SOURCE").getLabel(), "Refraction Source");
@@ -1264,6 +1303,16 @@ TEST(ATCSDriverTest, propertyLabelsFitTheClient)
     EXPECT_STREQ(driver.getSwitch("ATCS_WEATHER_PRESSURE_TYPE")[0].getLabel(), "Station (Local)");
     EXPECT_STREQ(driver.getSwitch("ATCS_WEATHER_PRESSURE_TYPE")[1].getName(), "ATCS_PRESSURE_SEALEVEL");
     EXPECT_STREQ(driver.getSwitch("ATCS_WEATHER_PRESSURE_TYPE")[1].getLabel(), "Sea-Level (QNH)");
+    EXPECT_STREQ(driver.getSwitch("ATCS_Q_KEY").getLabel(), "Q Key");
+    EXPECT_STREQ(driver.getSwitch("ATCS_Q_KEY").getGroupName(), "ATCS Setup");
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").getPermission(), IP_RW);
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").getRule(), ISR_1OFMANY);
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").count(), static_cast<size_t>(atcl::kQuickKeyFunctionCount));
+    for (int i = 0; i < atcl::kQuickKeyFunctionCount; ++i)
+    {
+        EXPECT_STREQ(driver.getSwitch("ATCS_Q_KEY")[static_cast<size_t>(i)].getName(), atcl::kQuickKeyFunctions[i]);
+        EXPECT_STREQ(driver.getSwitch("ATCS_Q_KEY")[static_cast<size_t>(i)].getLabel(), atcl::kQuickKeyFunctions[i]);
+    }
 }
 
 void setWeatherStation(ATCSUnderTest &driver, const char *station)
@@ -1283,6 +1332,15 @@ void setRefractionSource(ATCSUnderTest &driver, bool automatic)
     char weather[] = "WEATHER";
     char *names[2] = {manual, weather};
     driver.ISNewSwitch(driver.getDeviceName(), "ATCS_REFRACTION_SOURCE", states, names, 2);
+}
+
+void setRefraction(ATCSUnderTest &driver, double pressureMb, double temperatureC)
+{
+    double values[2] = {pressureMb, temperatureC};
+    char pressure[] = "PRESSURE";
+    char temperature[] = "TEMPERATURE";
+    char *names[2] = {pressure, temperature};
+    driver.ISNewNumber(driver.getDeviceName(), "ATCS_REFRACTION_SET", values, names, 2);
 }
 
 void setWeatherPressure(ATCSUnderTest &driver, bool seaLevel)
@@ -1623,6 +1681,153 @@ TEST(ATCSDriverTest, weatherSeaLevelPressureUsesSiteElevation)
     EXPECT_NEAR(publishedNumber(driver, "ATCS_REFRACTION_SET", "PRESSURE"), station, 1e-6);
 }
 
+// Set on ATCS_REFRACTION_SET while Auto (Weather) is selected writes the typed
+// pressure and temperature and switches the source to Manual. Later station
+// samples stay cached. Selecting Auto (Weather) once sends that cached reading.
+TEST(ATCSDriverTest, refractionSetWhileAutoSwitchesToManual)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    setWeatherStation(driver, "WeatherFlow");
+    setRefractionSource(driver, true);
+    ASSERT_EQ(driver.getSwitch("ATCS_REFRACTION_SOURCE").findOnSwitchIndex(), 1);
+    ASSERT_TRUE(deliverSnoop(driver,
+                             "<setNumberVector device='WeatherFlow' name='WEATHER_PARAMETERS' state='Ok'>"
+                             "<oneNumber name='WEATHER_TEMPERATURE'>12.4</oneNumber>"
+                             "<oneNumber name='WEATHER_PRESSURE'>902.90</oneNumber>"
+                             "</setNumberVector>"));
+    mount.clear();
+
+    setRefraction(driver, 1013.25, 5.0);
+    const std::vector<AtclCommand> manual = matching(mount.commands(), {"PSrt", "PSrp"});
+    ASSERT_EQ(manual.size(), 2u) << describe(mount.commands());
+    EXPECT_EQ(manual[0].mnemonic, "PSrp");
+    EXPECT_EQ(manual[0].param, "1013.25mb");
+    EXPECT_EQ(manual[1].mnemonic, "PSrt");
+    EXPECT_EQ(manual[1].param, "+05.0degC");
+    const auto source = driver.getSwitch("ATCS_REFRACTION_SOURCE");
+    EXPECT_EQ(source.findOnSwitchIndex(), 0);
+    EXPECT_EQ(source[0].getState(), ISS_ON);
+    EXPECT_EQ(source[1].getState(), ISS_OFF);
+    EXPECT_EQ(source.getState(), IPS_OK);
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_REFRACTION_SET", "TEMPERATURE"), 5.0);
+    EXPECT_NEAR(publishedNumber(driver, "ATCS_REFRACTION_SET", "PRESSURE"), 1013.25, 1e-9);
+
+    mount.clear();
+    ASSERT_TRUE(deliverSnoop(driver,
+                             "<setNumberVector device='WeatherFlow' name='WEATHER_PARAMETERS' state='Ok'>"
+                             "<oneNumber name='WEATHER_TEMPERATURE'>21.5</oneNumber>"
+                             "<oneNumber name='WEATHER_PRESSURE'>980.00</oneNumber>"
+                             "</setNumberVector>"));
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSrt"), 0) << describe(mount.commands());
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSrp"), 0) << describe(mount.commands());
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_REFRACTION_SET", "TEMPERATURE"), 5.0);
+    EXPECT_NEAR(publishedNumber(driver, "ATCS_REFRACTION_SET", "PRESSURE"), 1013.25, 1e-9);
+    EXPECT_EQ(driver.getSwitch("ATCS_REFRACTION_SOURCE").findOnSwitchIndex(), 0);
+
+    mount.clear();
+    setRefractionSource(driver, true);
+    EXPECT_EQ(driver.getSwitch("ATCS_REFRACTION_SOURCE").findOnSwitchIndex(), 1);
+    const std::vector<AtclCommand> restored = matching(mount.commands(), {"PSrt", "PSrp"});
+    ASSERT_EQ(restored.size(), 2u) << describe(mount.commands());
+    EXPECT_EQ(restored[0].mnemonic, "PSrt");
+    EXPECT_EQ(restored[0].param, "+21.5degC");
+    EXPECT_EQ(restored[1].mnemonic, "PSrp");
+    EXPECT_EQ(restored[1].param, "0980.00mb");
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_REFRACTION_SET", "TEMPERATURE"), 21.5);
+    EXPECT_NEAR(publishedNumber(driver, "ATCS_REFRACTION_SET", "PRESSURE"), 980.00, 1e-9);
+}
+
+// A refused or blocked ATCS_REFRACTION_SET write must leave Auto (Weather) selected.
+TEST(ATCSDriverTest, rejectedRefractionSetLeavesAutoSelected)
+{
+    FakeATCS refused;
+    ASSERT_FALSE(refused.port().empty());
+    ATCSUnderTest rejected;
+    ASSERT_TRUE(rejected.connectTo(refused.port()));
+    setWeatherStation(rejected, "WeatherFlow");
+    setRefractionSource(rejected, true);
+    ASSERT_TRUE(deliverSnoop(rejected,
+                             "<setNumberVector device='WeatherFlow' name='WEATHER_PARAMETERS' state='Ok'>"
+                             "<oneNumber name='WEATHER_TEMPERATURE'>12.4</oneNumber>"
+                             "<oneNumber name='WEATHER_PRESSURE'>902.90</oneNumber>"
+                             "</setNumberVector>"));
+    refused.rejectMnemonic("PSrt");
+    refused.clear();
+    setRefraction(rejected, 1013.25, 5.0);
+    EXPECT_EQ(rejected.getSwitch("ATCS_REFRACTION_SOURCE").findOnSwitchIndex(), 1);
+    EXPECT_EQ(rejected.getSwitch("ATCS_REFRACTION_SOURCE")[1].getState(), ISS_ON);
+    EXPECT_EQ(rejected.getNumber("ATCS_REFRACTION_SET").getState(), IPS_ALERT);
+    EXPECT_DOUBLE_EQ(publishedNumber(rejected, "ATCS_REFRACTION_SET", "TEMPERATURE"), 12.4);
+    EXPECT_NEAR(publishedNumber(rejected, "ATCS_REFRACTION_SET", "PRESSURE"), 902.90, 1e-9);
+
+    FakeATCS movingMount;
+    ASSERT_FALSE(movingMount.port().empty());
+    ATCSUnderTest moving;
+    ASSERT_TRUE(moving.connectTo(movingMount.port()));
+    setWeatherStation(moving, "WeatherFlow");
+    setRefractionSource(moving, true);
+    ASSERT_TRUE(deliverSnoop(moving,
+                             "<setNumberVector device='WeatherFlow' name='WEATHER_PARAMETERS' state='Ok'>"
+                             "<oneNumber name='WEATHER_TEMPERATURE'>12.4</oneNumber>"
+                             "<oneNumber name='WEATHER_PRESSURE'>902.90</oneNumber>"
+                             "</setNumberVector>"));
+    moving.TrackState = INDI::Telescope::SCOPE_SLEWING;
+    movingMount.clear();
+    setRefraction(moving, 1013.25, 5.0);
+    EXPECT_EQ(countMnemonic(movingMount.commands(), "PSrt"), 0) << describe(movingMount.commands());
+    EXPECT_EQ(countMnemonic(movingMount.commands(), "PSrp"), 0) << describe(movingMount.commands());
+    EXPECT_EQ(moving.getSwitch("ATCS_REFRACTION_SOURCE").findOnSwitchIndex(), 1);
+    EXPECT_EQ(moving.getSwitch("ATCS_REFRACTION_SOURCE")[1].getState(), ISS_ON);
+    EXPECT_DOUBLE_EQ(publishedNumber(moving, "ATCS_REFRACTION_SET", "TEMPERATURE"), 12.4);
+    EXPECT_NEAR(publishedNumber(moving, "ATCS_REFRACTION_SET", "PRESSURE"), 902.90, 1e-9);
+}
+
+// Set with the values Auto already applied must still leave Manual selected, and must
+// not send PSrt or PSrp again. A later station sample must not overwrite them.
+TEST(ATCSDriverTest, unchangedRefractionSetWhileAutoSwitchesToManual)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    setWeatherStation(driver, "WeatherFlow");
+    setRefractionSource(driver, true);
+    ASSERT_EQ(driver.getSwitch("ATCS_REFRACTION_SOURCE").findOnSwitchIndex(), 1);
+    ASSERT_TRUE(deliverSnoop(driver,
+                             "<setNumberVector device='WeatherFlow' name='WEATHER_PARAMETERS' state='Ok'>"
+                             "<oneNumber name='WEATHER_TEMPERATURE'>12.4</oneNumber>"
+                             "<oneNumber name='WEATHER_PRESSURE'>902.90</oneNumber>"
+                             "</setNumberVector>"));
+    mount.clear();
+
+    setRefraction(driver, 902.90, 12.4);
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSrt"), 0) << describe(mount.commands());
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSrp"), 0) << describe(mount.commands());
+    const auto source = driver.getSwitch("ATCS_REFRACTION_SOURCE");
+    EXPECT_EQ(source.findOnSwitchIndex(), 0);
+    EXPECT_EQ(source[0].getState(), ISS_ON);
+    EXPECT_EQ(source[1].getState(), ISS_OFF);
+    EXPECT_EQ(source.getState(), IPS_OK);
+    EXPECT_EQ(driver.getNumber("ATCS_REFRACTION_SET").getState(), IPS_OK);
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_REFRACTION_SET", "TEMPERATURE"), 12.4);
+    EXPECT_NEAR(publishedNumber(driver, "ATCS_REFRACTION_SET", "PRESSURE"), 902.90, 1e-9);
+
+    mount.clear();
+    ASSERT_TRUE(deliverSnoop(driver,
+                             "<setNumberVector device='WeatherFlow' name='WEATHER_PARAMETERS' state='Ok'>"
+                             "<oneNumber name='WEATHER_TEMPERATURE'>21.5</oneNumber>"
+                             "<oneNumber name='WEATHER_PRESSURE'>980.00</oneNumber>"
+                             "</setNumberVector>"));
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSrt"), 0) << describe(mount.commands());
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSrp"), 0) << describe(mount.commands());
+    EXPECT_EQ(driver.getSwitch("ATCS_REFRACTION_SOURCE").findOnSwitchIndex(), 0);
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_REFRACTION_SET", "TEMPERATURE"), 12.4);
+    EXPECT_NEAR(publishedNumber(driver, "ATCS_REFRACTION_SET", "PRESSURE"), 902.90, 1e-9);
+}
+
 // Pointing terms are the one writable copy of the 31 coefficients.
 TEST(ATCSDriverTest, pointingTermsAreWritableOnThePointingTab)
 {
@@ -1875,6 +2080,351 @@ TEST(ATCSDriverTest, pointingTermsRollsBackWhenASetterFails)
     EXPECT_EQ(driver.getNumber("ATCS_POINTING_TERMS").getState(), IPS_ALERT);
     EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_POINTING_TERMS", "IX"), 0.0);
     EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_POINTING_TERMS", "IY"), 0.0);
+}
+
+void selectQuickKey(ATCSUnderTest &driver, const char *property, const char *function)
+{
+    INDI::PropertySwitch sp = driver.getSwitch(property);
+    std::vector<ISState> states(sp.count(), ISS_OFF);
+    std::vector<char *> names(sp.count());
+    for (size_t i = 0; i < sp.count(); ++i)
+    {
+        names[i] = const_cast<char *>(sp[i].getName());
+        if (std::strcmp(names[i], function) == 0)
+            states[i] = ISS_ON;
+    }
+    ISNewSwitch(driver.getDeviceName(), property, states.data(), names.data(), static_cast<int>(names.size()));
+}
+
+void selectNone(ATCSUnderTest &driver)
+{
+    INDI::PropertySwitch sp = driver.getSwitch("ATCS_Q_KEY");
+    std::vector<ISState> states(sp.count(), ISS_OFF);
+    std::vector<char *> names(sp.count());
+    for (size_t i = 0; i < sp.count(); ++i)
+        names[i] = const_cast<char *>(sp[i].getName());
+    ISNewSwitch(driver.getDeviceName(), "ATCS_Q_KEY", states.data(), names.data(), static_cast<int>(names.size()));
+}
+
+void disconnectDriver(ATCSUnderTest &driver)
+{
+    ISState off[2] = {ISS_OFF, ISS_ON};
+    char connect[] = "CONNECT";
+    char disconnect[] = "DISCONNECT";
+    char *connectionNames[2] = {connect, disconnect};
+    driver.ISNewSwitch(driver.getDeviceName(), "CONNECTION", off, connectionNames, 2);
+}
+
+TEST(ATCSDriverTest, qKeyRoundTripDoesNotWriteOnConnect)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+
+    EXPECT_EQ(countMnemonic(mount.commands(), "KSq1"), 0);
+    EXPECT_EQ(countMnemonic(mount.commands(), "KSq2"), 0);
+    EXPECT_EQ(countMnemonic(mount.commands(), "KGq2"), 0);
+    EXPECT_GE(countMnemonic(mount.commands(), "KGq1"), 1);
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").findOnSwitchIndex(), atcl::quickKeyIndex("DriftToggle"));
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").getState(), IPS_OK);
+
+    {
+        std::ofstream config(configFile());
+        config << "<INDIDriver>\n";
+        config << "<newTextVector device='" << DEVICE_NAME << "' name='DEVICE_PORT'>\n";
+        config << "  <oneText name='PORT'>" << mount.port() << "</oneText>\n";
+        config << "</newTextVector>\n";
+        writeSwitch(config, "CONNECTION_MODE", "CONNECTION_SERIAL", {"CONNECTION_SERIAL", "CONNECTION_TCP"});
+        const std::vector<const char *> qNames(atcl::kQuickKeyFunctions,
+                                               atcl::kQuickKeyFunctions + atcl::kQuickKeyFunctionCount);
+        writeSwitch(config, "ATCS_Q_KEY", "Hunt", qNames);
+        config << "</INDIDriver>\n";
+    }
+    mount.clear();
+    driver.loadConfiguration();
+    EXPECT_EQ(countMnemonic(mount.commands(), "KSq1"), 0);
+    EXPECT_EQ(countMnemonic(mount.commands(), "KSq2"), 0);
+    EXPECT_EQ(countMnemonic(mount.commands(), "KSq7"), 0);
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").findOnSwitchIndex(), atcl::quickKeyIndex("DriftToggle"));
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").getState(), IPS_OK);
+
+    ISState saveState[1] = {ISS_ON};
+    char save[] = "CONFIG_SAVE";
+    char *saveNames[1] = {save};
+    ISNewSwitch(driver.getDeviceName(), "CONFIG_PROCESS", saveState, saveNames, 1);
+    {
+        std::ifstream saved(configFile());
+        std::stringstream buffer;
+        buffer << saved.rdbuf();
+        EXPECT_EQ(buffer.str().find("ATCS_Q_KEY"), std::string::npos) << buffer.str();
+    }
+
+    mount.clear();
+    selectQuickKey(driver, "ATCS_Q_KEY", "DriftToggle");
+    EXPECT_EQ(countMnemonic(mount.commands(), "KSq1"), 0);
+
+    selectNone(driver);
+    EXPECT_EQ(countMnemonic(mount.commands(), "KSq1"), 0);
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").getState(), IPS_ALERT);
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").findOnSwitchIndex(), atcl::quickKeyIndex("DriftToggle"));
+
+    driver.TrackState = INDI::Telescope::SCOPE_SLEWING;
+    selectQuickKey(driver, "ATCS_Q_KEY", "GoToPark");
+    const std::vector<AtclCommand> wrote = matching(mount.commands(), {"KSq1"});
+    ASSERT_EQ(wrote.size(), 1u) << describe(mount.commands());
+    EXPECT_EQ(wrote[0].param, "GoToPark");
+    EXPECT_EQ(countMnemonic(mount.commands(), "KSq2"), 0);
+    EXPECT_EQ(countMnemonic(mount.commands(), "KGq2"), 0);
+    EXPECT_TRUE(readBackAfterSet(mount.commands(), "KSq1", "KGq1")) << describe(mount.commands());
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").findOnSwitchIndex(), atcl::quickKeyIndex("GoToPark"));
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").getState(), IPS_OK);
+    driver.TrackState = INDI::Telescope::SCOPE_IDLE;
+
+    mount.rejectMnemonic("KSq1");
+    mount.clear();
+    selectQuickKey(driver, "ATCS_Q_KEY", "Hunt");
+    EXPECT_EQ(countMnemonic(mount.commands(), "KSq1"), 1);
+    EXPECT_EQ(countMnemonic(mount.commands(), "KSq2"), 0);
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").getState(), IPS_ALERT);
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").findOnSwitchIndex(), atcl::quickKeyIndex("GoToPark"));
+}
+
+TEST(ATCSDriverTest, qKeyReadBackFailureAndUnknownAreAlert)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    mount.rejectMnemonic("KGq1");
+    mount.clear();
+
+    selectQuickKey(driver, "ATCS_Q_KEY", "GoToPark");
+    EXPECT_EQ(countMnemonic(mount.commands(), "KSq1"), 1) << describe(mount.commands());
+    EXPECT_EQ(commandParam(mount.commands(), "KSq1"), "GoToPark");
+    EXPECT_GE(countMnemonic(mount.commands(), "KGq1"), 1);
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").getState(), IPS_ALERT);
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").findOnSwitchIndex(), -1);
+
+    FakeATCS mismatch;
+    ASSERT_FALSE(mismatch.port().empty());
+    ATCSUnderTest other;
+    ASSERT_TRUE(other.connectTo(mismatch.port()));
+    mismatch.setQuickKeyRead("NotAFunction");
+    mismatch.clear();
+    selectQuickKey(other, "ATCS_Q_KEY", "Mark");
+    EXPECT_EQ(commandParam(mismatch.commands(), "KSq1"), "Mark");
+    EXPECT_TRUE(readBackAfterSet(mismatch.commands(), "KSq1", "KGq1")) << describe(mismatch.commands());
+    EXPECT_EQ(other.getSwitch("ATCS_Q_KEY").getState(), IPS_ALERT);
+    EXPECT_EQ(other.getSwitch("ATCS_Q_KEY").findOnSwitchIndex(), -1);
+
+    mismatch.setQuickKeyRead("Hunt");
+    mismatch.clear();
+    selectQuickKey(other, "ATCS_Q_KEY", "GoToPark");
+    EXPECT_EQ(commandParam(mismatch.commands(), "KSq1"), "GoToPark");
+    EXPECT_EQ(other.getSwitch("ATCS_Q_KEY").getState(), IPS_ALERT);
+    EXPECT_EQ(other.getSwitch("ATCS_Q_KEY").findOnSwitchIndex(), atcl::quickKeyIndex("Hunt"));
+}
+
+// Selecting the cached function must still write when the controller's KGq1 has changed.
+TEST(ATCSDriverTest, qKeyWritesCachedValueWhenControllerDiffers)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").findOnSwitchIndex(), atcl::quickKeyIndex("DriftToggle"));
+
+    mount.setQuickKey(0, "Hunt");
+    mount.clear();
+    selectQuickKey(driver, "ATCS_Q_KEY", "DriftToggle");
+    const std::vector<AtclCommand> wrote = matching(mount.commands(), {"KSq1"});
+    ASSERT_EQ(wrote.size(), 1u) << describe(mount.commands());
+    EXPECT_EQ(wrote[0].param, "DriftToggle");
+    EXPECT_GE(countMnemonic(mount.commands(), "KGq1"), 1);
+    EXPECT_TRUE(readBackAfterSet(mount.commands(), "KSq1", "KGq1")) << describe(mount.commands());
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").findOnSwitchIndex(), atcl::quickKeyIndex("DriftToggle"));
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").getState(), IPS_OK);
+}
+
+TEST(ATCSDriverTest, qKeyConnectFailureIsAlertAndReconnectReadsAgain)
+{
+    FakeATCS silent;
+    ASSERT_FALSE(silent.port().empty());
+    silent.rejectMnemonic("KGq1");
+    ATCSUnderTest unread;
+    ASSERT_TRUE(unread.connectTo(silent.port()));
+    EXPECT_GE(countMnemonic(silent.commands(), "KGq1"), 1);
+    EXPECT_EQ(countMnemonic(silent.commands(), "KSq1"), 0);
+    EXPECT_EQ(countMnemonic(silent.commands(), "KGq2"), 0);
+    EXPECT_EQ(unread.getSwitch("ATCS_Q_KEY").getState(), IPS_ALERT);
+    EXPECT_EQ(unread.getSwitch("ATCS_Q_KEY").findOnSwitchIndex(), -1);
+
+    FakeATCS blank;
+    ASSERT_FALSE(blank.port().empty());
+    blank.setQuickKey(0, "");
+    ATCSUnderTest emptyKey;
+    ASSERT_TRUE(emptyKey.connectTo(blank.port()));
+    EXPECT_EQ(emptyKey.getSwitch("ATCS_Q_KEY").getState(), IPS_ALERT);
+    EXPECT_EQ(emptyKey.getSwitch("ATCS_Q_KEY").findOnSwitchIndex(), -1);
+    EXPECT_EQ(countMnemonic(blank.commands(), "KSq1"), 0);
+
+    FakeATCS unknown;
+    ASSERT_FALSE(unknown.port().empty());
+    unknown.setQuickKey(0, "NotAFunction");
+    ATCSUnderTest odd;
+    ASSERT_TRUE(odd.connectTo(unknown.port()));
+    EXPECT_EQ(odd.getSwitch("ATCS_Q_KEY").findOnSwitchIndex(), -1);
+    EXPECT_EQ(odd.getSwitch("ATCS_Q_KEY").getState(), IPS_IDLE);
+    EXPECT_EQ(countMnemonic(unknown.commands(), "KSq1"), 0);
+    EXPECT_EQ(countMnemonic(unknown.commands(), "KGq2"), 0);
+
+    FakeATCS spaced;
+    ASSERT_FALSE(spaced.port().empty());
+    spaced.setQuickKey(0, "  Hunt  ");
+    ATCSUnderTest trimmed;
+    ASSERT_TRUE(trimmed.connectTo(spaced.port()));
+    EXPECT_EQ(trimmed.getSwitch("ATCS_Q_KEY").findOnSwitchIndex(), atcl::quickKeyIndex("Hunt"));
+    EXPECT_EQ(trimmed.getSwitch("ATCS_Q_KEY").getState(), IPS_OK);
+
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    selectQuickKey(driver, "ATCS_Q_KEY", "GoToPark");
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").findOnSwitchIndex(), atcl::quickKeyIndex("GoToPark"));
+
+    disconnectDriver(driver);
+    EXPECT_FALSE(driver.isConnected());
+    mount.setQuickKey(0, "Wobble");
+    mount.clear();
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    EXPECT_EQ(countMnemonic(mount.commands(), "KSq1"), 0) << describe(mount.commands());
+    EXPECT_GE(countMnemonic(mount.commands(), "KGq1"), 1);
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").findOnSwitchIndex(), atcl::quickKeyIndex("Wobble"));
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").getState(), IPS_OK);
+
+    disconnectDriver(driver);
+    mount.rejectMnemonic("KGq1");
+    mount.clear();
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").getState(), IPS_ALERT);
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").findOnSwitchIndex(), -1);
+    EXPECT_EQ(countMnemonic(mount.commands(), "KSq1"), 0);
+}
+
+TEST(ATCSDriverTest, settingsFileLoadRefreshesQKey)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    armSetup(driver);
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").findOnSwitchIndex(), atcl::quickKeyIndex("DriftToggle"));
+
+    const std::string path = "/tmp/test_atcs_driver_" + std::to_string(getpid()) + "_qkey.txt";
+    {
+        std::ofstream out(path);
+        out << "% Maestro saved settings file.\n";
+        out << "KSq1GoToPark -- SetQuickKey1Function\n";
+    }
+    std::vector<char> text(path.begin(), path.end());
+    text.push_back('\0');
+    char element[] = "PATH";
+    char *texts[1] = {text.data()};
+    char *names[1] = {element};
+    ISNewText(driver.getDeviceName(), "ATCS_SETTINGS_FILE", texts, names, 1);
+
+    mount.clear();
+    ISState states[2] = {ISS_OFF, ISS_ON};
+    char save[] = "SAVE";
+    char load[] = "LOAD";
+    char *actionNames[2] = {save, load};
+    ISNewSwitch(driver.getDeviceName(), "ATCS_SETTINGS_FILE_ACTION", states, actionNames, 2);
+
+    EXPECT_EQ(driver.getSwitch("ATCS_SETTINGS_FILE_ACTION").getState(), IPS_OK);
+    EXPECT_EQ(commandParam(mount.commands(), "KSq1"), "GoToPark") << describe(mount.commands());
+    EXPECT_EQ(countMnemonic(mount.commands(), "KSq2"), 0) << describe(mount.commands());
+    EXPECT_EQ(countMnemonic(mount.commands(), "KSq7"), 0);
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").findOnSwitchIndex(), atcl::quickKeyIndex("GoToPark"));
+    EXPECT_EQ(driver.getSwitch("ATCS_Q_KEY").getState(), IPS_OK);
+    std::remove(path.c_str());
+}
+
+// A settings file can replace PSrt/PSrp while Auto (Weather) stays selected.
+// The station sample is sent again immediately, not after the next deadband change.
+TEST(ATCSDriverTest, settingsFileLoadOnAutoRepushesWeather)
+{
+    FakeATCS mount;
+    ASSERT_FALSE(mount.port().empty());
+    ATCSUnderTest driver;
+    ASSERT_TRUE(driver.connectTo(mount.port()));
+    setWeatherStation(driver, "WeatherFlow");
+    setRefractionSource(driver, true);
+    ASSERT_TRUE(deliverSnoop(driver,
+                             "<setNumberVector device='WeatherFlow' name='WEATHER_PARAMETERS' state='Ok'>"
+                             "<oneNumber name='WEATHER_TEMPERATURE'>12.4</oneNumber>"
+                             "<oneNumber name='WEATHER_PRESSURE'>902.90</oneNumber>"
+                             "</setNumberVector>"));
+    armSetup(driver);
+
+    const std::string path = "/tmp/test_atcs_driver_" + std::to_string(getpid()) + "_refraction.txt";
+    {
+        std::ofstream out(path);
+        out << "% Maestro saved settings file.\n";
+        out << "PSrt+05.0degC -- SetRefractionCorrTemperature\n";
+        out << "PSrp1013.25mb -- SetRefractionCorrPressure\n";
+    }
+    std::vector<char> text(path.begin(), path.end());
+    text.push_back('\0');
+    char element[] = "PATH";
+    char *texts[1] = {text.data()};
+    char *names[1] = {element};
+    ISNewText(driver.getDeviceName(), "ATCS_SETTINGS_FILE", texts, names, 1);
+
+    mount.clear();
+    ISState states[2] = {ISS_OFF, ISS_ON};
+    char save[] = "SAVE";
+    char load[] = "LOAD";
+    char *actionNames[2] = {save, load};
+    ISNewSwitch(driver.getDeviceName(), "ATCS_SETTINGS_FILE_ACTION", states, actionNames, 2);
+
+    EXPECT_EQ(driver.getSwitch("ATCS_SETTINGS_FILE_ACTION").getState(), IPS_OK);
+    EXPECT_EQ(driver.getSwitch("ATCS_REFRACTION_SOURCE").findOnSwitchIndex(), 1);
+    EXPECT_EQ(driver.getSwitch("ATCS_REFRACTION_SOURCE").getState(), IPS_OK);
+
+    int fileTemp = -1;
+    int filePressure = -1;
+    int weatherTemp = -1;
+    int weatherPressure = -1;
+    const std::vector<AtclCommand> commands = mount.commands();
+    for (int i = 0; i < static_cast<int>(commands.size()); ++i)
+    {
+        if (commands[i].mnemonic == "PSrt" && commands[i].param == "+05.0degC")
+            fileTemp = i;
+        if (commands[i].mnemonic == "PSrp" && commands[i].param == "1013.25mb")
+            filePressure = i;
+        if (commands[i].mnemonic == "PSrt" && commands[i].param == "+12.4degC")
+            weatherTemp = i;
+        if (commands[i].mnemonic == "PSrp" && commands[i].param == "0902.90mb")
+            weatherPressure = i;
+    }
+    EXPECT_GT(fileTemp, -1) << describe(commands);
+    EXPECT_GT(filePressure, -1) << describe(commands);
+    EXPECT_GT(weatherTemp, fileTemp) << describe(commands);
+    EXPECT_GT(weatherPressure, filePressure) << describe(commands);
+    EXPECT_DOUBLE_EQ(publishedNumber(driver, "ATCS_REFRACTION_SET", "TEMPERATURE"), 12.4);
+    EXPECT_NEAR(publishedNumber(driver, "ATCS_REFRACTION_SET", "PRESSURE"), 902.90, 1e-9);
+
+    mount.clear();
+    ASSERT_TRUE(deliverSnoop(driver,
+                             "<setNumberVector device='WeatherFlow' name='WEATHER_PARAMETERS' state='Ok'>"
+                             "<oneNumber name='WEATHER_TEMPERATURE'>12.4</oneNumber>"
+                             "<oneNumber name='WEATHER_PRESSURE'>902.90</oneNumber>"
+                             "</setNumberVector>"));
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSrt"), 0) << describe(mount.commands());
+    EXPECT_EQ(countMnemonic(mount.commands(), "PSrp"), 0) << describe(mount.commands());
+    std::remove(path.c_str());
 }
 
 int main(int argc, char **argv)
