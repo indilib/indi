@@ -292,6 +292,11 @@ class LX200Gemini : public LX200Generic
         // Tells an arrival from a slew that ended elsewhere, with the movement as SLEWING until that is certain. Returns
         // false if the position can't be read.
         bool checkGoto(bool gotoEnded, MovementState &movementState);
+        // Workaround for firmware 6.02: when a slew or park is stopped before the right ascension axis has started, the mount
+        // still starts that axis after the stop. It then moves in bursts, and the next park can get stuck. Only another stop
+        // command, sent while the axis moves, ends this. So repeat it until the mount is at rest. Full details will be posted
+        // to the Gemini mailing list.
+        void finishAbort();
 
         // The last slew that the driver started. A failed one is shown until the next command for the mount.
         enum class GotoState
@@ -299,10 +304,12 @@ class LX200Gemini : public LX200Generic
             NONE,
             SLEW,
             FLIP,
-            FAILED
+            FAILED,
+            // Aborted, as a park can be, but not known to be at rest yet
+            STOPPING
         };
         GotoState gotoState { GotoState::NONE };
-        // Since when the mount has stood still, or reported that the slew has ended, away from the target
+        // Since when the mount has stood still, or reported that the slew has ended, away from the target or after an abort
         std::chrono::steady_clock::time_point endedSince {};
         std::string offTargetDisplay;
 };

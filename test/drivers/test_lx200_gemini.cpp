@@ -732,14 +732,14 @@ TEST_F(LX200GeminiStall, RefusedSlewEndsTheOneBefore)
     expectFailed();
 }
 
-TEST_F(LX200GeminiStall, DISABLED_AbortedSlewIsStoppedUntilTheMountIsAtRest)
+TEST_F(LX200GeminiStall, AbortedSlewIsStoppedUntilTheMountIsAtRest)
 {
     startMoving();
     abort();
     expectStopsUntilAtRest();
 }
 
-TEST_F(LX200GeminiStall, DISABLED_AbortedParkIsStoppedUntilTheMountIsAtRest)
+TEST_F(LX200GeminiStall, AbortedParkIsStoppedUntilTheMountIsAtRest)
 {
     isParking = true;
     driver.sendSwitch("TELESCOPE_PARK", "PARK");
@@ -750,7 +750,7 @@ TEST_F(LX200GeminiStall, DISABLED_AbortedParkIsStoppedUntilTheMountIsAtRest)
     expectStopsUntilAtRest();
 }
 
-TEST_F(LX200GeminiStall, DISABLED_NextMovementAfterAnAbortIsNotStopped)
+TEST_F(LX200GeminiStall, NextMovementAfterAnAbortIsNotStopped)
 {
     startMoving();
     abort();

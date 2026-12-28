@@ -1901,6 +1901,9 @@ bool LX200Gemini::ReadScopeStatus()
         }
     }
 
+    if (gotoState == GotoState::STOPPING)
+        finishAbort();
+
     if (getLX200RA(PortFD, &currentRA) < 0 || getLX200DEC(PortFD, &currentDEC) < 0)
     {
         LOG_ERROR("Error reading RA/DEC.");
@@ -2219,6 +2222,33 @@ bool LX200Gemini::checkGoto(bool gotoEnded, MovementState &movementState)
     return true;
 }
 
+void LX200Gemini::finishAbort()
+{
+    // A manual movement has replaced the aborted one
+    if (MovementNSSP.getState() == IPS_BUSY || MovementWESP.getState() == IPS_BUSY)
+    {
+        gotoState = GotoState::NONE;
+        return;
+    }
+
+    if (!isStationary(getMovementState()))
+    {
+        endedSince = {};
+        if (abortSlew(PortFD) < 0)
+            LOG_ERROR("Failed to stop the mount.");
+        return;
+    }
+
+    // Longer than a pause between the two axes
+    constexpr std::chrono::seconds REST_TIME {3};
+
+    const auto now = std::chrono::steady_clock::now();
+    if (endedSince == std::chrono::steady_clock::time_point {})
+        endedSince = now;
+    else if (now - endedSince >= REST_TIME)
+        gotoState = GotoState::NONE;
+}
+
 void LX200Gemini::updateMovementState()
 {
     updateTrackState(getMovementState());
@@ -2467,10 +2497,14 @@ bool LX200Gemini::Abort()
     if (RememberTrackState == SCOPE_SLEWING)
         RememberTrackState = SCOPE_TRACKING;
 
+    const bool isAutomatic = TrackState == SCOPE_PARKING || gotoState == GotoState::SLEW || gotoState == GotoState::FLIP ||
+                             gotoState == GotoState::STOPPING;
+
     if (!LX200Generic::Abort())
         return false;
 
-    gotoState = GotoState::NONE;
+    gotoState  = isAutomatic ? GotoState::STOPPING : GotoState::NONE;
+    endedSince = {};
     return true;
 }
 
