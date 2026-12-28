@@ -116,7 +116,7 @@ class LX200GeminiSlew : public ::testing::Test
                 return movement;
             }
             if (command == ":h?#")
-                return "0";
+                return isParking ? "2" : "0";
             if (command.rfind(":Sr", 0) == 0 || command.rfind(":Sd", 0) == 0)
                 return "1";
             if (command == ":MS#" || command == ":MM#")
@@ -207,6 +207,7 @@ class LX200GeminiSlew : public ::testing::Test
         // The status "<99:" has the bits 1 (aligned), 4 (object selected) and 8 (goto ongoing)
         std::atomic<int> status {5};
         std::atomic<char> gotoReply {'0'};
+        std::atomic<bool> isParking {false};
         // Otherwise 23 degrees away from it
         std::atomic<bool> onTarget {true};
 
@@ -475,6 +476,45 @@ class LX200GeminiStall : public LX200GeminiSlew
             }
             return false;
         }
+
+        void abort()
+        {
+            const size_t count = mount.commands().size();
+            driver.sendAbort();
+            EXPECT_EQ(mount.waitForCommands(count + 1).back(), ":Q#");
+        }
+
+        void expectStop(char movement)
+        {
+            const int stops = received(":Q#");
+            poll(movement, ENDED);
+            EXPECT_EQ(received(":Q#"), stops + 1);
+        }
+
+        void expectNoStop(std::chrono::seconds time, char movement, int newStatus = ENDED)
+        {
+            const int stops = received(":Q#");
+            const auto end  = std::chrono::steady_clock::now() + time;
+            while (std::chrono::steady_clock::now() < end)
+            {
+                poll(movement, newStatus);
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+            EXPECT_EQ(received(":Q#"), stops);
+        }
+
+        // Recorded on 2026-12-28: a mount that is stopped before the right ascension axis has started starts it when the other
+        // axis has come to rest. Only a stop command sent then ends that.
+        void expectStopsUntilAtRest()
+        {
+            expectStop('S');
+            expectStop('C');
+            expectNoStop(std::chrono::seconds(1), 'T');
+            expectStop('S');
+            expectNoStop(std::chrono::seconds(4), 'T');
+            // From now on somebody else moves the mount, for example at the hand controller
+            expectNoStop(std::chrono::seconds(1), 'S');
+        }
 };
 
 TEST_F(LX200GeminiStall, SlewArrives)
@@ -690,6 +730,43 @@ TEST_F(LX200GeminiStall, RefusedSlewEndsTheOneBefore)
     expectSlewing();
     pollWhileSlewing('T', ENDED);
     expectFailed();
+}
+
+TEST_F(LX200GeminiStall, DISABLED_AbortedSlewIsStoppedUntilTheMountIsAtRest)
+{
+    startMoving();
+    abort();
+    expectStopsUntilAtRest();
+}
+
+TEST_F(LX200GeminiStall, DISABLED_AbortedParkIsStoppedUntilTheMountIsAtRest)
+{
+    isParking = true;
+    driver.sendSwitch("TELESCOPE_PARK", "PARK");
+    poll('S', MOVING);
+    ASSERT_EQ(driver.TrackState, INDI::Telescope::SCOPE_PARKING);
+    abort();
+    isParking = false;
+    expectStopsUntilAtRest();
+}
+
+TEST_F(LX200GeminiStall, DISABLED_NextMovementAfterAnAbortIsNotStopped)
+{
+    startMoving();
+    abort();
+    expectStop('S');
+    driver.sendSwitch("TELESCOPE_MOTION_NS", "MOTION_NORTH");
+    expectNoStop(std::chrono::seconds(1), 'S');
+    // The end of a manual movement needs no more than one stop
+    abort();
+    expectNoStop(std::chrono::seconds(1), 'S');
+
+    startMoving();
+    abort();
+    expectStop('S');
+    startSlew();
+    expectNoStop(std::chrono::seconds(1), 'S', MOVING);
+    expectSlewing();
 }
 
 }
