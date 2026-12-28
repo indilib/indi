@@ -404,8 +404,10 @@ bool CelestronGPS::updateProperties()
             defineProperty(&FirmwareTP);
 
         // On an equatorial mount these are the axis positions, not azimuth and altitude.
-        // The mount does not report its type while its tracking is off.
-        canGetAzAlt = checkMinVersion(1.2, "Az/Alt coordinates") && (ctm == CTM_OFF || ctm == CTM_ALTAZ);
+        // With its tracking off the mount does not report the track mode: only a GEM is known to be equatorial then,
+        // a fork mount may be on a wedge.
+        canGetAzAlt = checkMinVersion(1.2, "Az/Alt coordinates") &&
+                      (ctm == CTM_ALTAZ || (ctm == CTM_OFF && !fwInfo.isGem));
         if (canGetAzAlt)
             defineProperty(HorizontalCoordsNP);
 
@@ -738,7 +740,7 @@ bool CelestronGPS::MoveNS(INDI_DIR_NS dir, TelescopeMotionCommand command)
                 LOGF_INFO("Movement toward %s halted.", (move == CELESTRON_N) ? "North" : "South");
 
             // the manual motion replaced the custom rate of this axis only
-            if (customTrackingActive && !resumeAxisRate(AXIS_DE))
+            if (!resumeAxisRate(AXIS_DE))
                 return false;
             break;
     }
@@ -773,7 +775,7 @@ bool CelestronGPS::MoveWE(INDI_DIR_WE dir, TelescopeMotionCommand command)
                 LOGF_INFO("Movement toward %s halted.", (move == CELESTRON_W) ? "West" : "East");
 
             // the manual motion replaced the custom rate of this axis only
-            if (customTrackingActive && !resumeAxisRate(AXIS_RA))
+            if (!resumeAxisRate(AXIS_RA))
                 return false;
             break;
     }
@@ -2176,7 +2178,8 @@ bool CelestronGPS::SetTrackEnabled(bool enabled)
     if (enabled && TrackModeSP.findOnSwitchIndex() == TRACK_CUSTOM)
         return startCustomTracking();
 
-    if (!enabled && customTrackingActive && !stopCustomTracking())
+    // also before the mount's own tracking starts, if an earlier stop failed
+    if (customTrackingActive && !stopCustomTracking())
         return false;
 
     if (!setCelestronTrackMode(enabled ? fwInfo.celestronTrackMode : CTM_OFF))
@@ -2212,6 +2215,10 @@ bool CelestronGPS::setAxisRates(double raRate, double deRate)
 
 bool CelestronGPS::resumeAxisRate(INDI_EQ_AXIS axis)
 {
+    // customTrackingActive alone is not enough: it also stays set when a failed start could not be stopped
+    if (!customTrackingActive || TrackState != SCOPE_TRACKING || TrackModeSP.findOnSwitchIndex() != TRACK_CUSTOM)
+        return true;
+
     double direction = (axis == AXIS_RA && fwInfo.celestronTrackMode == CTM_EQS) ? -1 : 1;
     if (driver.set_axis_rate(axis == AXIS_RA ? CELESTRON_DEV_RA : CELESTRON_DEV_DEC,
                              direction * TrackRateNP[axis].getValue()))

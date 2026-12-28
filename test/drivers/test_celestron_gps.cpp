@@ -78,6 +78,8 @@ class FakeHandController
         std::atomic<bool> ignoreSlews {false};
         // The variable-rate commands to this motor (0x10 RA/Az, 0x11 Dec/Alt) get no reply either.
         std::atomic<char> silentMotor {0};
+        // Model answered to "m": 17 CPC Deluxe (fork), 20 AVX (German equatorial).
+        std::atomic<char> model {17};
         // Az/Alt answered to "z".
         std::atomic<const char *> azAlt {"40000000,20000000#"};     // Az 90 degrees, Alt 45 degrees
 
@@ -97,7 +99,7 @@ class FakeHandController
                 case 'v':
                     return std::string("\x11#", 2);            // NexStar
                 case 'm':
-                    return std::string("\x11#", 2);            // CPC Deluxe
+                    return std::string(1, model) + "#";
                 case 'J':
                     return std::string("\x01#", 2);            // aligned
                 case 't':
@@ -351,8 +353,8 @@ TEST_F(CelestronGPSTest, altitudeBelowTheHorizonIsNegative)
     EXPECT_NEAR(driver.horizontal(1), -22.5, 1e-6);
 }
 
-// On an equatorial mount the axis positions are not azimuth and altitude. With its tracking off the mount does not
-// report its type, and the property stays available.
+// On an equatorial mount the axis positions are not azimuth and altitude. With its tracking off, e.g. after parking, the
+// mount does not report the track mode: a fork mount keeps the property, a German equatorial mount never has it.
 TEST_F(CelestronGPSTest, horizontalCoordsAreNotOfferedOnEquatorialMounts)
 {
     EXPECT_TRUE(driver.hasHorizontalCoords());
@@ -368,6 +370,10 @@ TEST_F(CelestronGPSTest, horizontalCoordsAreNotOfferedOnEquatorialMounts)
     EXPECT_TRUE(driver.hasHorizontalCoords());
     reconnect(1);
     EXPECT_TRUE(driver.hasHorizontalCoords());
+
+    handController.model = 20;
+    reconnect(0);
+    EXPECT_FALSE(driver.hasHorizontalCoords());
 }
 
 TEST_F(CelestronGPSTest, customTrackingSwitchesMountTrackingOffAndSendsTheAxisRates)
@@ -663,6 +669,36 @@ TEST_F(CelestronGPSTest, equatorialMountsGetTheSelectedRateWhenTrackingStarts)
         driver.setSwitch("TELESCOPE_TRACK_STATE", "TRACK_ON");
         EXPECT_EQ(device.commands(), std::vector<std::string>({trackMode(equatorial)}));
     }
+}
+
+// The Dec/Alt motor answers neither its custom rate nor the stop, so the driver keeps in mind that it may be running.
+// It is IDLE: a manual motion only stops, it must not start a motor at the custom rate.
+TEST_F(CelestronGPSTest, manualMotionAfterAFailedStartSendsNoCustomRate)
+{
+    driver.setSwitch("TELESCOPE_TRACK_STATE", "TRACK_OFF");
+    driver.setSwitch("TELESCOPE_TRACK_MODE", "TRACK_CUSTOM");
+    driver.setTrackRates(600, 300);
+    handController.silentMotor = 0x11;
+    driver.setSwitch("TELESCOPE_TRACK_STATE", "TRACK_ON");
+    ASSERT_EQ(driver.trackState(), INDI::Telescope::SCOPE_IDLE);
+
+    handController.silentMotor = 0;
+    driver.moveNS(true);
+    device.clear();
+    driver.moveNS(false);
+    EXPECT_EQ(device.commands(), std::vector<std::string>({axisStop(0x11)}));
+
+    // The mount's own tracking starts only after both motors were stopped, and a manual motion leaves it alone.
+    driver.setSwitch("TELESCOPE_TRACK_MODE", "TRACK_SIDEREAL");
+    device.clear();
+    driver.setSwitch("TELESCOPE_TRACK_STATE", "TRACK_ON");
+    EXPECT_EQ(device.commands(), std::vector<std::string>({axisRate(0x10, 0), axisRate(0x11, 0), trackMode(1)}));
+    EXPECT_EQ(driver.trackState(), INDI::Telescope::SCOPE_TRACKING);
+
+    driver.moveWE(true);
+    device.clear();
+    driver.moveWE(false);
+    EXPECT_EQ(device.commands(), std::vector<std::string>({axisStop(0x10)}));
 }
 
 // Connecting and loading the configuration must not move the mount. A configuration saved with Custom selected
