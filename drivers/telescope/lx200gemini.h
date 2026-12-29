@@ -108,7 +108,7 @@ class LX200Gemini : public LX200Generic
         ISwitchVectorProperty ParkSettingsSP;
 
         ITextVectorProperty PECCounterTP;
-        IText PECCounterT[1];
+        IText PECCounterT[1] {};
 
         ISwitchVectorProperty PECControlSP;
         ISwitch PECControlS[2];
