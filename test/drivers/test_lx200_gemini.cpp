@@ -344,6 +344,12 @@ TEST_F(LX200GeminiSlew, GivesUpWaitingForTracking)
     EXPECT_EQ(driver.trackingRequests, 1);
 }
 
+TEST_F(LX200GeminiSlew, DISABLED_ParkCommandReachesTheMount)
+{
+    driver.sendSwitch("TELESCOPE_PARK", "PARK");
+    EXPECT_EQ(received(":hP#"), 1);
+}
+
 // What clients send while the mount slews. Recorded on a G11 with a Gemini-2: with ">131:" (sidereal tracking) on its way the
 // right ascension axis crawls on and never arrives.
 class LX200GeminiCommandsInSlew : public LX200GeminiSlew
