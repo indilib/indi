@@ -17,7 +17,9 @@
 #include <chrono>
 #include <cstdlib>
 #include <functional>
+#include <iterator>
 #include <mutex>
+#include <new>
 #include <string>
 #include <thread>
 #include <unistd.h>
@@ -67,6 +69,16 @@ class GeminiUnderTest : public LX200Gemini
         using INDI::Telescope::TrackState;
         using LX200Gemini::ReadScopeStatus;
 };
+
+// The memory of a new driver holds whatever was there before.
+TEST(LX200Gemini, DISABLED_StartsInUsedMemory)
+{
+    alignas(GeminiUnderTest) static volatile unsigned char memory[sizeof(GeminiUnderTest)];
+    std::fill(std::begin(memory), std::end(memory), 0xA5);
+    auto *driver = new (const_cast<unsigned char *>(memory)) GeminiUnderTest(-1);
+    EXPECT_TRUE(driver->isConnected());
+    driver->~GeminiUnderTest();
+}
 
 class LX200GeminiSlew : public ::testing::Test
 {
