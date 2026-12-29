@@ -32,7 +32,7 @@ extern std::mutex lx200CommsLock;
 
 LX200_esp32go::LX200_esp32go() : LX200Generic()
 {
-    setVersion(1, 2);
+    setVersion(1, 3);
     trackingMode   = TRACK_SIDEREAL;
 
     setLX200Capability(LX200_HAS_PULSE_GUIDING);
@@ -425,11 +425,13 @@ int LX200_esp32go::getCommandSingleCharErrorOrLongResponse(int fd, char *data, c
 // copied from LX200_OnStep driver
 int LX200_esp32go::flushIO(int fd)
 {
-    tcflush(fd, TCIOFLUSH);
+    // Input only: the park command has no reply, and discarding it unsent would leave a mount that never moves,
+    // which then counts as parked.
+    tcflush(fd, TCIFLUSH);
     int error_type = 0;
     int nbytes_read;
     std::unique_lock<std::mutex> guard(lx200CommsLock);
-    tcflush(fd, TCIOFLUSH);
+    tcflush(fd, TCIFLUSH);
     do
     {
         char discard_data[RBB_MAX_LEN] = {0};

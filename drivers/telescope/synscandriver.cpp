@@ -39,7 +39,7 @@ constexpr uint16_t SynscanDriver::SIM_SLEW_RATE[];
 
 SynscanDriver::SynscanDriver(): GI(this)
 {
-    setVersion(2, 2);
+    setVersion(2, 3);
 
     m_MountInfo.push_back("--");
     m_MountInfo.push_back("--");
@@ -288,6 +288,15 @@ bool SynscanDriver::ISNewNumber(const char * dev, const char * name, double valu
                 HorizontalCoordsNP.s = IPS_IDLE;
                 IDSetNumber(&HorizontalCoordsNP, nullptr);
                 return true;
+            }
+
+            // A goto must not override a park in progress. The park carries on.
+            if (TrackState == SCOPE_PARKING)
+            {
+                LOG_WARN("Mount is parking. Abort parking before issuing any motion/sync commands.");
+                HorizontalCoordsNP.s = IPS_ALERT;
+                IDSetNumber(&HorizontalCoordsNP, nullptr);
+                return false;
             }
 
             int nset = 0;

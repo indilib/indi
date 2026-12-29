@@ -104,6 +104,16 @@ TARGET_LINK_LIBRARIES(test_dome_shutter_park_policy
 )
 ADD_TEST(test_dome_shutter_park_policy test_dome_shutter_park_policy)
 
+ADD_EXECUTABLE(test_ccd_rotator_steps
+    test_ccd_rotator_steps.cpp
+)
+TARGET_LINK_LIBRARIES(test_ccd_rotator_steps
+    indidriver
+    ${GTEST_BOTH_LIBRARIES}
+    ${CMAKE_THREAD_LIBS_INIT}
+)
+ADD_TEST(test_ccd_rotator_steps test_ccd_rotator_steps)
+
 ADD_EXECUTABLE(test_power_interface
     test_power_interface.cpp
 )
@@ -171,6 +181,44 @@ IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ADD_TEST(test_mount_park_completion test_mount_park_completion)
 ENDIF()
 
+# Commands that mount drivers handle themselves must not override a park, against fake mounts on pseudo terminals.
+IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    SET(PARK_OVERRIDE_SOURCES
+        astrotrac.cpp crux_mount.cpp ieqprolegacydriver.cpp ieqprolegacy.cpp planewave_mount.cpp synscandriver.cpp)
+    LIST(TRANSFORM PARK_OVERRIDE_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/")
+    ADD_EXECUTABLE(test_mount_park_override
+        ${LX200GENERIC_SOURCES}
+        ${PARK_OVERRIDE_SOURCES}
+        test_mount_park_override.cpp
+    )
+    TARGET_COMPILE_DEFINITIONS(test_mount_park_override PRIVATE -D_XOPEN_SOURCE=600 -D_POSIX_C_SOURCE=200809L)
+    TARGET_LINK_LIBRARIES(test_mount_park_override
+        AlignmentDriver
+        indidriver
+        util
+        ${HTTPLIB_LIBRARY}
+        ${GTEST_BOTH_LIBRARIES}
+        ${CMAKE_THREAD_LIBS_INIT}
+    )
+    ADD_TEST(test_mount_park_override test_mount_park_override)
+ENDIF()
+
+# The Losmandy Gemini driver lives in indi_lx200generic as well.
+ADD_EXECUTABLE(test_lx200_gemini
+    ${LX200GENERIC_SOURCES}
+    test_lx200_gemini.cpp
+)
+IF(NOT CMAKE_SYSTEM_NAME MATCHES "OpenBSD|FreeBSD|Darwin")
+    TARGET_COMPILE_DEFINITIONS(test_lx200_gemini PRIVATE -D_XOPEN_SOURCE=600 -D_POSIX_C_SOURCE=200809L)
+ENDIF()
+TARGET_LINK_LIBRARIES(test_lx200_gemini
+    indidriver
+    util
+    ${GTEST_BOTH_LIBRARIES}
+    ${CMAKE_THREAD_LIBS_INIT}
+)
+ADD_TEST(test_lx200_gemini test_lx200_gemini)
+
 # The Pegasus NYX-101 driver lives in indi_lx200generic as well.
 ADD_EXECUTABLE(test_lx200_pegasus_nyx101
     ${LX200GENERIC_SOURCES}
@@ -233,6 +281,22 @@ TARGET_LINK_LIBRARIES(test_pmc8_coords
 )
 ADD_TEST(test_pmc8_coords test_pmc8_coords)
 
+# A goto waiting for its retry must not override a park, against a fake mount on a pseudo terminal (openpty).
+IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    ADD_EXECUTABLE(test_pmc8_park
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/pmc8driver.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/pmc8.cpp"
+        test_pmc8_park.cpp
+    )
+    TARGET_LINK_LIBRARIES(test_pmc8_park
+        indidriver
+        util
+        ${GTEST_BOTH_LIBRARIES}
+        ${CMAKE_THREAD_LIBS_INIT}
+    )
+    ADD_TEST(test_pmc8_park test_pmc8_park)
+ENDIF()
+
 # Paramount timed guide pulses against a fake TheSky TCP server on a pseudo terminal (openpty).
 IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ADD_EXECUTABLE(test_paramount
@@ -261,6 +325,22 @@ IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         ${CMAKE_THREAD_LIBS_INIT}
     )
     ADD_TEST(test_synscan_park test_synscan_park)
+ENDIF()
+
+# Celestron GPS custom tracking against a fake hand controller on a pseudo terminal (openpty).
+IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    ADD_EXECUTABLE(test_celestron_gps
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/celestrongps.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../drivers/telescope/celestrondriver.cpp"
+        test_celestron_gps.cpp
+    )
+    TARGET_LINK_LIBRARIES(test_celestron_gps
+        indidriver
+        util
+        ${GTEST_BOTH_LIBRARIES}
+        ${CMAKE_THREAD_LIBS_INIT}
+    )
+    ADD_TEST(test_celestron_gps test_celestron_gps)
 ENDIF()
 
 # Excalibur handshake against fake devices on pseudo terminals (openpty).

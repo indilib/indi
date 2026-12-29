@@ -40,7 +40,7 @@ static std::unique_ptr<IEQProLegacy> scope(new IEQProLegacy());
 /* Constructor */
 IEQProLegacy::IEQProLegacy(): GI(this)
 {
-    setVersion(1, 7);
+    setVersion(1, 8);
 
     scopeInfo.gpsStatus    = GPS_OFF;
     scopeInfo.systemStatus = ST_STOPPED;
@@ -327,6 +327,13 @@ bool IEQProLegacy::ISNewSwitch(const char *dev, const char *name, ISState *state
     {
         if (!strcmp(name, HomeSP.name))
         {
+            if (TrackState == SCOPE_PARKING)
+            {
+                LOG_ERROR("Cannot home while parking.");
+                IDSetSwitch(&HomeSP, nullptr);
+                return true;
+            }
+
             IUUpdateSwitch(&HomeSP, states, names, n);
 
             IEQ_HOME_OPERATION operation = static_cast<IEQ_HOME_OPERATION>(IUFindOnSwitchIndex(&HomeSP));
