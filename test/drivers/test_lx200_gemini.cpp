@@ -72,8 +72,7 @@ class GeminiUnderTest : public LX200Gemini
             return TrackStateSP[TRACK_ON].getState() == ISS_ON;
         }
 
-        // Counted here and not at the mount: the driver flushes the output before its next query, which can drop the
-        // command from a pseudo terminal.
+        // Counted here and not at the mount, which may record the command only after the test has looked.
         bool SetTrackEnabled(bool enabled) override
         {
             trackingRequests += enabled;
@@ -344,7 +343,7 @@ TEST_F(LX200GeminiSlew, GivesUpWaitingForTracking)
     EXPECT_EQ(driver.trackingRequests, 1);
 }
 
-TEST_F(LX200GeminiSlew, DISABLED_ParkCommandReachesTheMount)
+TEST_F(LX200GeminiSlew, ParkCommandReachesTheMount)
 {
     driver.sendSwitch("TELESCOPE_PARK", "PARK");
     EXPECT_EQ(received(":hP#"), 1);

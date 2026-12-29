@@ -1963,7 +1963,7 @@ void LX200Gemini::syncSideOfPier()
 
     response[nbytes_read - 1] = '\0';
 
-    tcflush(PortFD, TCIOFLUSH);
+    tcflush(PortFD, TCIFLUSH);
 
     //LOGF_DEBUG("RES: <%s>", response);
 
@@ -2013,7 +2013,7 @@ bool LX200Gemini::Park()
 
     LOGF_DEBUG("CMD: <%s>", cmd);
 
-    tcflush(PortFD, TCIOFLUSH);
+    tcflush(PortFD, TCIFLUSH);
 
     if ((rc = tty_write(PortFD, cmd, 5, &nbytes_written)) != TTY_OK)
     {
@@ -2023,7 +2023,7 @@ bool LX200Gemini::Park()
         return false;
     }
 
-    tcflush(PortFD, TCIOFLUSH);
+    tcflush(PortFD, TCIFLUSH);
 
     gotoState = GotoState::NONE;
     ParkSP.setState(IPS_BUSY);
@@ -2054,7 +2054,7 @@ bool LX200Gemini::sleepMount()
 
     LOGF_DEBUG("CMD: <%s>", cmd);
 
-    tcflush(PortFD, TCIOFLUSH);
+    tcflush(PortFD, TCIFLUSH);
 
     if ((rc = tty_write(PortFD, cmd, 5, &nbytes_written)) != TTY_OK)
     {
@@ -2064,7 +2064,7 @@ bool LX200Gemini::sleepMount()
         return false;
     }
 
-    tcflush(PortFD, TCIOFLUSH);
+    tcflush(PortFD, TCIFLUSH);
 
     LOG_INFO("Mount is sleeping...");
     return true;
@@ -2079,7 +2079,7 @@ bool LX200Gemini::wakeupMount()
 
     LOGF_DEBUG("CMD: <%s>", cmd);
 
-    tcflush(PortFD, TCIOFLUSH);
+    tcflush(PortFD, TCIFLUSH);
 
     if ((rc = tty_write(PortFD, cmd, 5, &nbytes_written)) != TTY_OK)
     {
@@ -2089,7 +2089,7 @@ bool LX200Gemini::wakeupMount()
         return false;
     }
 
-    tcflush(PortFD, TCIOFLUSH);
+    tcflush(PortFD, TCIFLUSH);
 
     LOG_INFO("Mount is awake...");
     return true;
@@ -2303,7 +2303,7 @@ LX200Gemini::MovementState LX200Gemini::getMovementState()
 
     LOGF_DEBUG("CMD: <%s>", cmd);
 
-    tcflush(PortFD, TCIOFLUSH);
+    tcflush(PortFD, TCIFLUSH);
 
     if ((rc = tty_write(PortFD, cmd, 5, &nbytes_written)) != TTY_OK)
     {
@@ -2323,7 +2323,7 @@ LX200Gemini::MovementState LX200Gemini::getMovementState()
 
     response[1] = '\0';
 
-    tcflush(PortFD, TCIOFLUSH);
+    tcflush(PortFD, TCIFLUSH);
 
     LOGF_DEBUG("RES: <%s>", response);
 
@@ -2360,7 +2360,7 @@ LX200Gemini::ParkingState LX200Gemini::getParkingState()
 
     LOGF_DEBUG("CMD: <%s>", cmd);
 
-    tcflush(PortFD, TCIOFLUSH);
+    tcflush(PortFD, TCIFLUSH);
 
     if ((rc = tty_write(PortFD, cmd, 5, &nbytes_written)) != TTY_OK)
     {
@@ -2380,7 +2380,7 @@ LX200Gemini::ParkingState LX200Gemini::getParkingState()
 
     response[1] = '\0';
 
-    tcflush(PortFD, TCIOFLUSH);
+    tcflush(PortFD, TCIFLUSH);
 
     LOGF_DEBUG("RES: <%s>", response);
 
