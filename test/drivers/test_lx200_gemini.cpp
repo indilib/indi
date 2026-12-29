@@ -89,7 +89,7 @@ class GeminiUnderTest : public LX200Gemini
 };
 
 // The memory of a new driver holds whatever was there before.
-TEST(LX200Gemini, DISABLED_StartsInUsedMemory)
+TEST(LX200Gemini, StartsInUsedMemory)
 {
     alignas(GeminiUnderTest) static volatile unsigned char memory[sizeof(GeminiUnderTest)];
     std::fill(std::begin(memory), std::end(memory), 0xA5);
