@@ -251,13 +251,15 @@ class LX200AM5 : public LX200Generic
         static constexpr uint32_t FIRMWARE_MOUNT_PARK {0x010109};
         // :Sp01# stores the current position as the park position.
         static constexpr uint32_t FIRMWARE_CUSTOM_PARK_POSITION {0x010300};
-        // Give up a park that does not start moving within this time.
-        static constexpr std::chrono::seconds PARK_START_TIMEOUT {5};
+        // Give up a park when the mount stands still this long, before it starts to move or after it stops, and does
+        // not report that it is parking or parked.
+        static constexpr std::chrono::seconds PARK_STILL_TIMEOUT {5};
 
         uint32_t m_FirmwareVersion {0};
 
         // Parking to the mount park position (:hP#), tracked with :Gps#.
         bool m_MountParking {false};
         bool m_ParkMoved {false};
+        // time_point::max() while the mount moves.
         std::chrono::steady_clock::time_point m_ParkDeadline;
 };
