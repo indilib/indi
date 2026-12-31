@@ -18,6 +18,14 @@ add_executable(indi_wanderercover_v4_pro_ec ${indi_wanderercover_v4_pro_ec_SRC})
 target_link_libraries(indi_wanderercover_v4_pro_ec indidriver)
 install(TARGETS indi_wanderercover_v4_pro_ec RUNTIME DESTINATION bin)
 
+# ########## WandererCover V5 Basic###############
+SET(indi_wanderercover_v5_basic_SRC
+    wanderer_cover_v5_basic.cpp)
+
+add_executable(indi_wanderercover_v5_basic ${indi_wanderercover_v5_basic_SRC})
+target_link_libraries(indi_wanderercover_v5_basic indidriver)
+install(TARGETS indi_wanderercover_v5_basic RUNTIME DESTINATION bin)
+
 # ########## Wanderer Eclipse###############
 SET(indi_wanderer_eclipse_SRC
     wanderer_eclipse.cpp)
