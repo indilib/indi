@@ -584,7 +584,7 @@ struct WidgetView<INumber>: PROPERTYVIEW_BASE_ACCESS INumber
         }
         void setFormat(const std::string &format)
         {
-            setLabel(format.data());
+            setFormat(format.data());
         }
 
         void setMin(double min)
