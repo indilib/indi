@@ -38,6 +38,8 @@
 #include "connectionplugins/connectioninterface.h"
 #include "connectionplugins/connectiontcp.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <termios.h>
 
@@ -52,6 +54,7 @@
 #define CENTERING_SPEED_ID             170
 #define SERVO_POINTING_PRECISION_ID    401 // L6
 #define PEC_MAX_STEPS_ID               27
+#define STATUS_ID                      99
 #define PEC_COUNTER_ID                 501
 #define PEC_STATUS_ID                  509
 #define PEC_START_TRAINING_ID          530 // L5
@@ -74,7 +77,7 @@
 
 LX200Gemini::LX200Gemini()
 {
-    setVersion(1, 9);
+    setVersion(1, 11);
 
     setLX200Capability(LX200_HAS_SITES | LX200_HAS_PULSE_GUIDING);
 
@@ -98,6 +101,8 @@ bool LX200Gemini::Connect()
     {
         tty_set_gemini_udp_format(1);
     }
+
+    gotoState = GotoState::NONE;
 
     return LX200Generic::Connect();
 }
@@ -1129,6 +1134,31 @@ bool LX200Gemini::ISNewSwitch(const char *dev, const char *name, ISState *states
 {
     if (dev != nullptr && strcmp(dev, getDeviceName()) == 0)
     {
+        if (gotoState == GotoState::FAILED && (AbortSP.isNameMatch(name) || ParkSP.isNameMatch(name) ||
+                                               TrackStateSP.isNameMatch(name) || TrackModeSP.isNameMatch(name) ||
+                                               MovementNSSP.isNameMatch(name) || MovementWESP.isNameMatch(name)))
+            gotoState = GotoState::NONE;
+
+        // A tracking command breaks a slew: the right ascension axis crawls on and never arrives. Ekos sends it when it
+        // starts to guide, even during a flip.
+        if (TrackState == SCOPE_SLEWING && TrackStateSP.isNameMatch(name))
+        {
+            const char *requested = IUFindOnSwitchName(states, names, n);
+            if (requested != nullptr && TrackStateSP[TRACK_ON].isNameMatch(requested))
+                LOG_INFO("The mount is slewing. It tracks at the end of the slew.");
+            else
+                LOG_WARN("The mount is slewing. Abort the slew before switching the tracking off.");
+            TrackStateSP.apply();
+            return true;
+        }
+
+        if (TrackState == SCOPE_SLEWING && TrackModeSP.isNameMatch(name))
+        {
+            LOG_WARN("The mount is slewing. Abort the slew before changing the tracking mode.");
+            TrackModeSP.apply();
+            return true;
+        }
+
         if (!strcmp(name, StartupModeSP.name))
         {
             IUUpdateSwitch(&StartupModeSP, states, names, n);
@@ -1407,6 +1437,17 @@ bool LX200Gemini::ISNewNumber(const char *dev, const char *name, double values[]
 {
     if (dev != nullptr && strcmp(dev, getDeviceName()) == 0)
     {
+        if (gotoState == GotoState::FAILED && EqNP.isNameMatch(name))
+            gotoState = GotoState::NONE;
+
+        // The position would be wrong by the way the mount goes on meanwhile
+        if (TrackState == SCOPE_SLEWING && EqNP.isNameMatch(name) && CoordSP.isSwitchOn("SYNC"))
+        {
+            LOG_WARN("The mount is slewing. Sync it when it has come to rest.");
+            EqNP.apply();
+            return false;
+        }
+
         char valueString[16] = {0};
         snprintf(valueString, 16, "%2.0f", values[0]);
 
@@ -1522,7 +1563,8 @@ bool LX200Gemini::ISNewNumber(const char *dev, const char *name, double values[]
             }
 
             GuidingSpeedNP.s       = IPS_OK;
-            IDSetNumber(&GuidingSpeedNP, "Guiding speed set to RA:%f DEC:%f",  GuidingSpeedN[GUIDING_WE].value, GuidingSpeedN[GUIDING_NS].value);
+            IDSetNumber(&GuidingSpeedNP, "Guiding speed set to RA:%f DEC:%f",  GuidingSpeedN[GUIDING_WE].value,
+                        GuidingSpeedN[GUIDING_NS].value);
 
             return true;
         }
@@ -1777,10 +1819,23 @@ bool LX200Gemini::ReadScopeStatus()
     if (isSimulation())
         return LX200Generic::ReadScopeStatus();
 
+    // Everything below must rely on the same reading: the movement can change between two queries.
+    MovementState movementState = NO_MOVEMENT;
+
     if (TrackState == SCOPE_SLEWING)
     {
-        // Everything below must rely on the same reading: the movement can change between two queries.
-        MovementState movementState = getMovementState();
+        // Read before the movement: otherwise a slew that ends between the two queries looks like a stall.
+        const bool isGoto    = gotoState == GotoState::SLEW || gotoState == GotoState::FLIP;
+        const bool gotoEnded = isGoto && hasGotoEnded();
+
+        movementState = getMovementState();
+
+        if (isGoto && !checkGoto(gotoEnded, movementState))
+            return false;
+    }
+
+    if (TrackState == SCOPE_SLEWING)
+    {
 
         // No movement doesn't end the slew yet: just after the goto command the mount may not have started to move.
         // It keeps its tracking mode across a slew, so if it was not tracking before, it has to be told to track.
@@ -1821,6 +1876,7 @@ bool LX200Gemini::ReadScopeStatus()
             EqNP.apply();
 
             resetNoMovement();
+            gotoState = GotoState::NONE;
 
             if (TrackState == SCOPE_TRACKING)
                 LOG_INFO("Slew is complete. Tracking...");
@@ -1845,13 +1901,31 @@ bool LX200Gemini::ReadScopeStatus()
         }
     }
 
+    if (gotoState == GotoState::STOPPING)
+        finishAbort();
+
     if (getLX200RA(PortFD, &currentRA) < 0 || getLX200DEC(PortFD, &currentDEC) < 0)
     {
         LOG_ERROR("Error reading RA/DEC.");
         return false;
     }
 
-    NewRaDec(currentRA, currentDEC);
+    if (gotoState == GotoState::FAILED)
+    {
+        // NewRaDec() would show a mount that tracks, which clients take for the end of a successful slew
+        EqNP[AXIS_RA].setValue(currentRA);
+        EqNP[AXIS_DE].setValue(currentDEC);
+        EqNP.setState(IPS_ALERT);
+        EqNP.apply();
+    }
+    else
+    {
+        // NewRaDec() doesn't know about the failure and may see nothing new to publish after it
+        const bool wasFailed = EqNP.getState() == IPS_ALERT;
+        NewRaDec(currentRA, currentDEC);
+        if (wasFailed)
+            EqNP.apply();
+    }
 
     syncSideOfPier();
     syncState();
@@ -1868,7 +1942,8 @@ void LX200Gemini::syncSideOfPier()
 
     LOGF_DEBUG("CMD: <%s>", cmd);
 
-    tcflush(PortFD, TCIOFLUSH);
+    // Input only: a stop command can still be on its way
+    tcflush(PortFD, TCIFLUSH);
 
     if ((rc = tty_write(PortFD, cmd, 5, &nbytes_written)) != TTY_OK)
     {
@@ -1888,7 +1963,7 @@ void LX200Gemini::syncSideOfPier()
 
     response[nbytes_read - 1] = '\0';
 
-    tcflush(PortFD, TCIOFLUSH);
+    tcflush(PortFD, TCIFLUSH);
 
     //LOGF_DEBUG("RES: <%s>", response);
 
@@ -1938,7 +2013,7 @@ bool LX200Gemini::Park()
 
     LOGF_DEBUG("CMD: <%s>", cmd);
 
-    tcflush(PortFD, TCIOFLUSH);
+    tcflush(PortFD, TCIFLUSH);
 
     if ((rc = tty_write(PortFD, cmd, 5, &nbytes_written)) != TTY_OK)
     {
@@ -1948,8 +2023,9 @@ bool LX200Gemini::Park()
         return false;
     }
 
-    tcflush(PortFD, TCIOFLUSH);
+    tcflush(PortFD, TCIFLUSH);
 
+    gotoState = GotoState::NONE;
     ParkSP.setState(IPS_BUSY);
     TrackState = SCOPE_PARKING;
 
@@ -1978,7 +2054,7 @@ bool LX200Gemini::sleepMount()
 
     LOGF_DEBUG("CMD: <%s>", cmd);
 
-    tcflush(PortFD, TCIOFLUSH);
+    tcflush(PortFD, TCIFLUSH);
 
     if ((rc = tty_write(PortFD, cmd, 5, &nbytes_written)) != TTY_OK)
     {
@@ -1988,7 +2064,7 @@ bool LX200Gemini::sleepMount()
         return false;
     }
 
-    tcflush(PortFD, TCIOFLUSH);
+    tcflush(PortFD, TCIFLUSH);
 
     LOG_INFO("Mount is sleeping...");
     return true;
@@ -2003,7 +2079,7 @@ bool LX200Gemini::wakeupMount()
 
     LOGF_DEBUG("CMD: <%s>", cmd);
 
-    tcflush(PortFD, TCIOFLUSH);
+    tcflush(PortFD, TCIFLUSH);
 
     if ((rc = tty_write(PortFD, cmd, 5, &nbytes_written)) != TTY_OK)
     {
@@ -2013,7 +2089,7 @@ bool LX200Gemini::wakeupMount()
         return false;
     }
 
-    tcflush(PortFD, TCIOFLUSH);
+    tcflush(PortFD, TCIFLUSH);
 
     LOG_INFO("Mount is awake...");
     return true;
@@ -2029,6 +2105,148 @@ void LX200Gemini::resetNoMovement()
 {
     noMovementSince = {};
     trackingRequested = false;
+}
+
+bool LX200Gemini::hasGotoEnded()
+{
+    constexpr int GOTO_ONGOING = 8;
+
+    char value[32] = {0};
+    int status = 0;
+    return getGeminiProperty(STATUS_ID, value) && sscanf(value, "%d", &status) == 1 && !(status & GOTO_ONGOING);
+}
+
+double LX200Gemini::getDistanceToTarget() const
+{
+    // Along the great circle: near the pole the right ascension alone tells nothing
+    const double ra  = (currentRA - targetRA) * 15 * M_PI / 180;
+    const double dec = currentDEC * M_PI / 180, dec0 = targetDEC * M_PI / 180;
+    const double c = std::sin(dec) * std::sin(dec0) + std::cos(dec) * std::cos(dec0) * std::cos(ra);
+    return std::acos(std::max(-1.0, std::min(1.0, c))) * 180 / M_PI;
+}
+
+std::string LX200Gemini::getDisplay()
+{
+    // New in level 5
+    if (gemini_software_level_ < 5.0)
+        return "";
+
+    const char *cmd = ":OO#";
+    char response[64] = { 0 };
+    int rc = 0, nbytes_read = 0, nbytes_written = 0;
+
+    LOGF_DEBUG("CMD: <%s>", cmd);
+
+    tcflush(PortFD, TCIFLUSH);
+
+    if ((rc = tty_write_string(PortFD, cmd, &nbytes_written)) != TTY_OK ||
+            (rc = tty_nread_section(PortFD, response, sizeof(response), '#', GEMINI_TIMEOUT, &nbytes_read)) != TTY_OK)
+    {
+        char errmsg[256];
+        tty_error_msg(rc, errmsg, 256);
+        LOGF_WARN("Error reading the display of the mount %s (%d)", errmsg, rc);
+        return "";
+    }
+
+    response[nbytes_read - 1] = '\0';
+    LOGF_DEBUG("RES: <%s>", response);
+    return response;
+}
+
+bool LX200Gemini::checkGoto(bool gotoEnded, MovementState &movementState)
+{
+    // In degrees
+    constexpr double TOLERANCE = 1;
+    // The mount must report for so long that it is at rest, or that the slew has ended. An axis that still moves then is
+    // stopped. That takes up to 4.5 seconds, measured on a G11 at 1000x. The speed falls exponentially, so a higher one adds
+    // little.
+    constexpr std::chrono::seconds END_TIMEOUT {3}, STOP_TIMEOUT {20};
+
+    if (getLX200RA(PortFD, &currentRA) < 0 || getLX200DEC(PortFD, &currentDEC) < 0)
+    {
+        LOG_ERROR("Error reading RA/DEC.");
+        return false;
+    }
+
+    if (movementState == STALLED)
+    {
+        // Otherwise the report is left over from an earlier slew
+        if (gotoEnded)
+            LOG_WARN("The mount reported a stall.");
+        // The other axis can still move
+        movementState = SLEWING;
+    }
+
+    const double distance = getDistanceToTarget();
+    const bool atRest     = isStationary(movementState);
+    if (distance <= TOLERANCE || !(gotoEnded || atRest))
+    {
+        endedSince = {};
+        return true;
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    if (endedSince == std::chrono::steady_clock::time_point {})
+    {
+        endedSince = now;
+        // Now, because a stop command replaces it
+        offTargetDisplay = getDisplay();
+    }
+    const auto elapsed = now - endedSince;
+
+    if (elapsed < END_TIMEOUT || (!atRest && elapsed < STOP_TIMEOUT))
+    {
+        // Clients may send the next command as soon as they see the failure, so stop an axis that goes on by itself first
+        if (elapsed >= END_TIMEOUT && abortSlew(PortFD) < 0)
+            LOG_ERROR("Failed to stop the mount.");
+        movementState = SLEWING;
+        return true;
+    }
+
+    LOGF_ERROR("Slew failed, %.1f degrees from the target. The mount has stalled or was stopped.", distance);
+    if (!offTargetDisplay.empty())
+        LOGF_ERROR("The mount displayed: %s", offTargetDisplay.c_str());
+    if (!atRest)
+        LOG_ERROR("The mount does not come to rest. Check it.");
+
+    const bool isTracking = atRest && movementState != NO_MOVEMENT;
+    TrackState = isTracking ? SCOPE_TRACKING : SCOPE_IDLE;
+    TrackStateSP[TRACK_ON].setState(isTracking ? ISS_ON : ISS_OFF);
+    TrackStateSP[TRACK_OFF].setState(isTracking ? ISS_OFF : ISS_ON);
+    TrackStateSP.setState(isTracking ? IPS_BUSY : IPS_IDLE);
+    TrackStateSP.apply();
+
+    // During a flip Ekos ignores a failure and waits until the mount tracks. Then it checks the side of the pier.
+    gotoState = gotoState == GotoState::FLIP ? GotoState::NONE : GotoState::FAILED;
+    resetNoMovement();
+    return true;
+}
+
+void LX200Gemini::finishAbort()
+{
+    // A manual movement has replaced the aborted one
+    if (MovementNSSP.getState() == IPS_BUSY || MovementWESP.getState() == IPS_BUSY)
+    {
+        gotoState = GotoState::NONE;
+        return;
+    }
+
+    if (!isStationary(getMovementState()))
+    {
+        endedSince = {};
+        if (abortSlew(PortFD) < 0)
+            LOG_ERROR("Failed to stop the mount.");
+        return;
+    }
+
+    // Longer than a pause between the two axes
+    constexpr std::chrono::seconds REST_TIME {3};
+
+    const auto now = std::chrono::steady_clock::now();
+    if (endedSince == std::chrono::steady_clock::time_point {})
+        endedSince = now;
+    else if (now - endedSince >= REST_TIME)
+        gotoState = GotoState::NONE;
 }
 
 void LX200Gemini::updateMovementState()
@@ -2085,7 +2303,7 @@ LX200Gemini::MovementState LX200Gemini::getMovementState()
 
     LOGF_DEBUG("CMD: <%s>", cmd);
 
-    tcflush(PortFD, TCIOFLUSH);
+    tcflush(PortFD, TCIFLUSH);
 
     if ((rc = tty_write(PortFD, cmd, 5, &nbytes_written)) != TTY_OK)
     {
@@ -2105,7 +2323,7 @@ LX200Gemini::MovementState LX200Gemini::getMovementState()
 
     response[1] = '\0';
 
-    tcflush(PortFD, TCIOFLUSH);
+    tcflush(PortFD, TCIFLUSH);
 
     LOGF_DEBUG("RES: <%s>", response);
 
@@ -2142,7 +2360,7 @@ LX200Gemini::ParkingState LX200Gemini::getParkingState()
 
     LOGF_DEBUG("CMD: <%s>", cmd);
 
-    tcflush(PortFD, TCIOFLUSH);
+    tcflush(PortFD, TCIFLUSH);
 
     if ((rc = tty_write(PortFD, cmd, 5, &nbytes_written)) != TTY_OK)
     {
@@ -2162,7 +2380,7 @@ LX200Gemini::ParkingState LX200Gemini::getParkingState()
 
     response[1] = '\0';
 
-    tcflush(PortFD, TCIOFLUSH);
+    tcflush(PortFD, TCIFLUSH);
 
     LOGF_DEBUG("RES: <%s>", response);
 
@@ -2273,6 +2491,23 @@ int LX200Gemini::SendPulseCmd(int8_t direction, uint32_t duration_msec)
     return ::SendPulseCmd(PortFD, direction, duration_msec, true, 1000);
 }
 
+bool LX200Gemini::Abort()
+{
+    // After a goto during a slew, or a park during a slew, the base class would go back to slewing
+    if (RememberTrackState == SCOPE_SLEWING)
+        RememberTrackState = SCOPE_TRACKING;
+
+    const bool isAutomatic = TrackState == SCOPE_PARKING || gotoState == GotoState::SLEW || gotoState == GotoState::FLIP ||
+                             gotoState == GotoState::STOPPING;
+
+    if (!LX200Generic::Abort())
+        return false;
+
+    gotoState  = isAutomatic ? GotoState::STOPPING : GotoState::NONE;
+    endedSince = {};
+    return true;
+}
+
 bool LX200Gemini::Flip(double ra, double dec)
 {
     return GotoInternal(ra, dec, true);
@@ -2337,6 +2572,10 @@ bool LX200Gemini::GotoInternal(double ra, double dec, bool flip)
 
     targetRA  = ra;
     targetDEC = dec;
+    // Until the mount has taken the command. A slew that this one replaces fails by itself.
+    if (TrackState != SCOPE_SLEWING)
+        gotoState = flip ? GotoState::NONE : GotoState::FAILED;
+    endedSince = {};
     char RAStr[64] = {0}, DecStr[64] = {0};
     int fracbase = 0;
 
@@ -2409,6 +2648,7 @@ bool LX200Gemini::GotoInternal(double ra, double dec, bool flip)
     }
 
     TrackState = SCOPE_SLEWING;
+    gotoState  = flip ? GotoState::FLIP : GotoState::SLEW;
     resetNoMovement();
     //EqNP.s     = IPS_BUSY;
 

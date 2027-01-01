@@ -14,6 +14,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <functional>
@@ -51,13 +52,29 @@ class GeminiUnderTest : public LX200Gemini
             ISNewNumber(getDeviceName(), "EQUATORIAL_EOD_COORD", values, names, 2);
         }
 
+        void sendSwitch(const char *property, const char *element)
+        {
+            ISState states[] = {ISS_ON};
+            char *names[] = {const_cast<char *>(element)};
+            ISNewSwitch(getDeviceName(), property, states, names, 1);
+        }
+
+        void sendAbort()
+        {
+            sendSwitch("TELESCOPE_ABORT_MOTION", "ABORT");
+        }
+
         std::string coordState() const
         {
             return pstateStr(EqNP.getState());
         }
 
-        // Counted here and not at the mount: the driver flushes the output before its next query, which can drop the
-        // command from a pseudo terminal.
+        bool showsTracking() const
+        {
+            return TrackStateSP[TRACK_ON].getState() == ISS_ON;
+        }
+
+        // Counted here and not at the mount, which may record the command only after the test has looked.
         bool SetTrackEnabled(bool enabled) override
         {
             trackingRequests += enabled;
@@ -68,6 +85,7 @@ class GeminiUnderTest : public LX200Gemini
 
         using INDI::Telescope::TrackState;
         using LX200Gemini::ReadScopeStatus;
+        using LX200Gemini::updateProperties;
 };
 
 // The memory of a new driver holds whatever was there before.
@@ -108,18 +126,29 @@ class LX200GeminiSlew : public ::testing::Test
                 movements.erase(0, 1);
                 return movement;
             }
+            if (command == ":h?#")
+                return isParking ? "2" : "0";
             if (command.rfind(":Sr", 0) == 0 || command.rfind(":Sd", 0) == 0)
                 return "1";
-            if (command == ":MS#")
-                return "0";
+            if (command == ":MS#" || command == ":MM#")
+                return std::string(1, gotoReply);
+            if (command == ":CM#")
+                return "Synced#";
             if (command == ":GR#")
-                return "05:00:00#";
+                return onTarget ? "05:00:00#" : "03:00:00#";
+            if (command.rfind("<99:", 0) == 0)
+                return status == NO_REPLY ? "?#" : std::to_string(status) + "#";
             if (command == ":GD#")
                 return "+40*00:00#";
+            // The firmware level
+            if (command == ":GVN#")
+                return "6.0#";
+            if (command == ":OO#")
+                return "RA Stall!#";
             if (command == ":Gm#")
                 return "E#";
-            // Native properties
-            if (command[0] == '<')
+            // Native properties, and what the driver reads when it connects
+            if (command[0] == '<' || command.rfind(":G", 0) == 0)
                 return "1#";
             return "";
         }
@@ -132,10 +161,26 @@ class LX200GeminiSlew : public ::testing::Test
             lastMovement = last;
         }
 
+        int received(const std::string &command)
+        {
+            const auto commands = mount.commands();
+            return std::count(commands.begin(), commands.end(), command);
+        }
+
+        // Counts the commands that begin like this. A native command ends with a checksum.
+        int receivedLike(const std::string &begin)
+        {
+            const auto commands = mount.commands();
+            return std::count_if(commands.begin(), commands.end(), [&](const std::string & command)
+            {
+                return command.rfind(begin, 0) == 0;
+            });
+        }
+
         // Polls until the driver reacts. The limit is only there to end a failing test.
         bool pollUntil(const std::function<bool()> &condition)
         {
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
             while (!condition())
             {
                 if (std::chrono::steady_clock::now() > deadline)
@@ -168,6 +213,14 @@ class LX200GeminiSlew : public ::testing::Test
             EXPECT_EQ(driver.TrackState, INDI::Telescope::SCOPE_TRACKING);
             EXPECT_EQ(driver.coordState(), "Ok");
         }
+
+        static constexpr char NO_REPLY = 0;
+        // The status "<99:" has the bits 1 (aligned), 4 (object selected) and 8 (goto ongoing)
+        std::atomic<int> status {5};
+        std::atomic<char> gotoReply {'0'};
+        std::atomic<bool> isParking {false};
+        // Otherwise 23 degrees away from it
+        std::atomic<bool> onTarget {true};
 
         std::mutex mutex;
         std::string movements;
@@ -302,18 +355,435 @@ TEST_F(LX200GeminiSlew, GivesUpWaitingForTracking)
     EXPECT_EQ(driver.trackingRequests, 1);
 }
 
-// A stalled mount is neither slewing nor may it be told to track.
-TEST_F(LX200GeminiSlew, Stalls)
+TEST_F(LX200GeminiSlew, ParkCommandReachesTheMount)
 {
-    startSlew();
-    setMovements("S!!");
+    driver.sendSwitch("TELESCOPE_PARK", "PARK");
+    EXPECT_EQ(received(":hP#"), 1);
+}
+
+// What clients send while the mount slews. Recorded on a G11 with a Gemini-2: with ">131:" (sidereal tracking) on its way the
+// right ascension axis crawls on and never arrives.
+class LX200GeminiCommandsInSlew : public LX200GeminiSlew
+{
+    protected:
+        void SetUp() override
+        {
+            startSlew();
+            setMovements("", 'S');
+            driver.ReadScopeStatus();
+            expectSlewing();
+        }
+};
+
+TEST_F(LX200GeminiCommandsInSlew, TrackingIsNotSwitched)
+{
+    driver.sendSwitch("TELESCOPE_TRACK_STATE", "TRACK_ON");
+    expectSlewing();
+    driver.sendSwitch("TELESCOPE_TRACK_STATE", "TRACK_OFF");
+    expectSlewing();
+    driver.sendSwitch("TELESCOPE_TRACK_MODE", "TRACK_LUNAR");
     driver.ReadScopeStatus();
     expectSlewing();
+    EXPECT_EQ(receivedLike(">13"), 0);
+}
+
+TEST_F(LX200GeminiCommandsInSlew, MountIsNotSynced)
+{
+    driver.sendSwitch("ON_COORD_SET", "SYNC");
+    driver.sendGoto();
+    driver.ReadScopeStatus();
+    expectSlewing();
+    EXPECT_EQ(received(":CM#"), 0);
+    EXPECT_EQ(received(":MS#"), 1);
+}
+
+// Ekos can send the same goto twice. An abort then ends the slew, and the tracking can be switched off.
+TEST_F(LX200GeminiCommandsInSlew, AbortEndsARepeatedSlew)
+{
+    driver.sendGoto();
+    driver.sendAbort();
+    EXPECT_EQ(driver.TrackState, INDI::Telescope::SCOPE_TRACKING);
 
     driver.ReadScopeStatus();
+    driver.sendSwitch("TELESCOPE_TRACK_STATE", "TRACK_OFF");
+    driver.ReadScopeStatus();
     EXPECT_EQ(driver.TrackState, INDI::Telescope::SCOPE_IDLE);
-    EXPECT_EQ(driver.coordState(), "Idle");
+    EXPECT_EQ(receivedLike(">135:"), 1);
+}
+
+// The replies are from recordings of a G11 with a Gemini-2, firmware 6.02, over UDP, on 2026-12-26: slews that arrive, one
+// that was stalled by hand and one that was stopped. At a stall the goto bit clears, ":Gv#" returns "!" for less than a
+// second, then S until the other axis has slowed down.
+class LX200GeminiStall : public LX200GeminiSlew
+{
+    protected:
+        static constexpr int MOVING = 13, ENDED = 5;
+
+        void poll(char movement, int newStatus)
+        {
+            status = newStatus;
+            setMovements("", movement);
+            driver.ReadScopeStatus();
+        }
+
+        void startMoving()
+        {
+            onTarget = false;
+            startSlew();
+            poll('C', MOVING);
+            poll('S', MOVING);
+            expectSlewing();
+        }
+
+        void stall()
+        {
+            startMoving();
+            poll('!', ENDED);
+            expectSlewing();
+        }
+
+        void stallAndRest()
+        {
+            stall();
+            poll('S', ENDED);
+            expectSlewing();
+            pollWhileSlewing('T', ENDED);
+            expectFailed();
+        }
+
+        void expectFailed()
+        {
+            EXPECT_EQ(driver.TrackState, INDI::Telescope::SCOPE_TRACKING);
+            EXPECT_EQ(driver.coordState(), "Alert");
+            EXPECT_TRUE(driver.showsTracking());
+        }
+
+        void expectClearedBy(const char *property, const char *element)
+        {
+            SCOPED_TRACE(property);
+            stallAndRest();
+            for (int i = 0; i < 5; i++)
+                poll('T', ENDED);
+            expectFailed();
+
+            driver.sendSwitch(property, element);
+            poll('T', ENDED);
+            expectTracking();
+        }
+
+        // The limit is only there to end a failing test.
+        std::chrono::steady_clock::duration pollWhileSlewing(char movement, int newStatus)
+        {
+            const auto start = std::chrono::steady_clock::now();
+            status = newStatus;
+            setMovements("", movement);
+            EXPECT_TRUE(pollUntil([this] { return driver.TrackState != INDI::Telescope::SCOPE_SLEWING; }));
+            return std::chrono::steady_clock::now() - start;
+        }
+
+        bool endsWithin(std::chrono::seconds time, char movement, int newStatus)
+        {
+            const auto end = std::chrono::steady_clock::now() + time;
+            while (std::chrono::steady_clock::now() < end)
+            {
+                poll(movement, newStatus);
+                if (driver.TrackState != INDI::Telescope::SCOPE_SLEWING)
+                    return true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+            return false;
+        }
+
+        void abort()
+        {
+            const size_t count = mount.commands().size();
+            driver.sendAbort();
+            EXPECT_EQ(mount.waitForCommands(count + 1).back(), ":Q#");
+        }
+
+        void expectStop(char movement)
+        {
+            const int stops = received(":Q#");
+            poll(movement, ENDED);
+            EXPECT_EQ(received(":Q#"), stops + 1);
+        }
+
+        void expectNoStop(std::chrono::seconds time, char movement, int newStatus = ENDED)
+        {
+            const int stops = received(":Q#");
+            const auto end  = std::chrono::steady_clock::now() + time;
+            while (std::chrono::steady_clock::now() < end)
+            {
+                poll(movement, newStatus);
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+            EXPECT_EQ(received(":Q#"), stops);
+        }
+
+        // Recorded on 2026-12-28: a mount that is stopped before the right ascension axis has started starts it when the other
+        // axis has come to rest. Only a stop command sent then ends that.
+        void expectStopsUntilAtRest()
+        {
+            expectStop('S');
+            expectStop('C');
+            expectNoStop(std::chrono::seconds(1), 'T');
+            expectStop('S');
+            expectNoStop(std::chrono::seconds(4), 'T');
+            // From now on somebody else moves the mount, for example at the hand controller
+            expectNoStop(std::chrono::seconds(1), 'S');
+        }
+};
+
+TEST_F(LX200GeminiStall, SlewArrives)
+{
+    startMoving();
+    onTarget = true;
+    poll('C', MOVING);
+    expectSlewing();
+    poll('T', ENDED);
+    expectTracking();
+    EXPECT_EQ(received(":Q#"), 0);
+}
+
+// Clients react to the failure at once, so it is not shown while an axis still moves.
+TEST_F(LX200GeminiStall, FailureIsShownWhenTheMountIsAtRest)
+{
+    stall();
+    // The other axis slows down by itself, or runs on
+    EXPECT_FALSE(endsWithin(std::chrono::seconds(2), 'S', ENDED));
+    EXPECT_EQ(received(":Q#"), 0);
+    EXPECT_FALSE(endsWithin(std::chrono::seconds(3), 'S', ENDED));
+    expectSlewing();
+    poll('T', ENDED);
+    expectFailed();
+    // Nothing starts to move by itself
+    EXPECT_EQ(received(":MS#"), 1);
+    EXPECT_EQ(receivedLike(">13"), 0);
+}
+
+// Recorded on 2026-12-27: the display says "RA Stall!" for longer than ":Gv#" reports it, but a stop command replaces it with
+// "Interrupted!".
+TEST_F(LX200GeminiStall, DisplayIsReadOnceBeforeTheStop)
+{
+    driver.updateProperties();
+    startMoving();
+    EXPECT_EQ(received(":OO#"), 0);
+    EXPECT_FALSE(endsWithin(std::chrono::seconds(4), 'S', ENDED));
+
+    const auto commands = mount.commands();
+    const auto display = std::find(commands.begin(), commands.end(), ":OO#");
+    const auto stop    = std::find(commands.begin(), commands.end(), ":Q#");
+    EXPECT_NE(display, commands.end());
+    EXPECT_NE(stop, commands.end());
+    EXPECT_LT(display - commands.begin(), stop - commands.begin());
+    EXPECT_EQ(received(":OO#"), 1);
+}
+
+// Clients can look at the state rarely, and none may take the slew for a complete one.
+TEST_F(LX200GeminiStall, FailureIsShownUntilTheNextCommand)
+{
+    expectClearedBy("TELESCOPE_ABORT_MOTION", "ABORT");
+    expectClearedBy("TELESCOPE_TRACK_STATE", "TRACK_ON");
+    expectClearedBy("TELESCOPE_MOTION_NS", "MOTION_NORTH");
+
+    stallAndRest();
+    driver.sendSwitch("ON_COORD_SET", "SYNC");
+    driver.sendGoto();
+    poll('T', ENDED);
+    expectTracking();
+    EXPECT_EQ(received(":CM#"), 1);
+}
+
+TEST_F(LX200GeminiStall, NextSlewArrives)
+{
+    stallAndRest();
+    startMoving();
+    onTarget = true;
+    poll('T', ENDED);
+    expectTracking();
+    EXPECT_EQ(received(":MS#"), 2);
+}
+
+// Ekos ignores a failure during a flip and waits for the tracking.
+TEST_F(LX200GeminiStall, FailedFlipGoesBackToTracking)
+{
+    driver.sendSwitch("ON_COORD_SET", "FLIP");
+    stall();
+    EXPECT_EQ(received(":MM#"), 1);
+    pollWhileSlewing('T', ENDED);
+    poll('T', ENDED);
+    expectTracking();
+}
+
+// The report of the stall was missed, or the mount was stopped at the hand controller.
+TEST_F(LX200GeminiStall, SlewThatEndedElsewhereFails)
+{
+    startMoving();
+    poll('T', ENDED);
+    expectSlewing();
+    pollWhileSlewing('T', ENDED);
+    expectFailed();
+}
+
+// Recorded on 2026-12-25: declination stalled, right ascension went on at centering speed, past the target, until a stop.
+TEST_F(LX200GeminiStall, CreepingAxisIsStopped)
+{
+    startMoving();
+    status = ENDED;
+    setMovements("", 'C');
+    EXPECT_TRUE(pollUntil([this] { return received(":Q#") > 0; }));
+    expectSlewing();
+    // The stop has no reply and can get lost
+    poll('C', ENDED);
+    expectSlewing();
+    EXPECT_GT(received(":Q#"), 1);
+    poll('T', ENDED);
+    expectFailed();
+}
+
+TEST_F(LX200GeminiStall, MountThatDoesNotStopIsReported)
+{
+    startMoving();
+    EXPECT_GT(pollWhileSlewing('C', ENDED), std::chrono::seconds(10));
+    EXPECT_EQ(driver.TrackState, INDI::Telescope::SCOPE_IDLE);
+    EXPECT_EQ(driver.coordState(), "Alert");
+}
+
+// For example at the safety limit. A tracking command would not bring it to the target.
+TEST_F(LX200GeminiStall, SlewWithoutMovementFails)
+{
+    startMoving();
+    pollWhileSlewing('N', MOVING);
+    EXPECT_EQ(driver.TrackState, INDI::Telescope::SCOPE_IDLE);
+    EXPECT_EQ(driver.coordState(), "Alert");
+    EXPECT_FALSE(driver.showsTracking());
     EXPECT_EQ(driver.trackingRequests, 0);
+}
+
+TEST_F(LX200GeminiStall, UnreadableStatusIsNoStall)
+{
+    startMoving();
+    EXPECT_FALSE(endsWithin(std::chrono::seconds(4), 'S', NO_REPLY));
+    EXPECT_EQ(received(":Q#"), 0);
+    onTarget = true;
+    poll('T', NO_REPLY);
+    expectTracking();
+}
+
+// Two wrong readings, with a good slew between them
+TEST_F(LX200GeminiStall, SeparateReadingsAreNoStall)
+{
+    startMoving();
+    poll('S', ENDED);
+    EXPECT_FALSE(endsWithin(std::chrono::seconds(4), 'S', MOVING));
+    poll('S', ENDED);
+    expectSlewing();
+    EXPECT_EQ(received(":Q#"), 0);
+}
+
+// The mount stalls, and before the driver knows it, a client sends a new goto. The old report must not end the new slew.
+TEST_F(LX200GeminiStall, OldReportDoesNotEndANewSlew)
+{
+    startMoving();
+    startSlew();
+    const int stops = received(":Q#");
+    poll('!', MOVING);
+    expectSlewing();
+    poll('S', MOVING);
+    expectSlewing();
+    onTarget = true;
+    poll('T', ENDED);
+    expectTracking();
+    EXPECT_EQ(received(":Q#"), stops);
+}
+
+// From here on: commands of clients between the stall and the moment when the failure is shown
+TEST_F(LX200GeminiStall, NewSlewReplacesTheStalledOne)
+{
+    stall();
+    EXPECT_FALSE(endsWithin(std::chrono::seconds(2), 'S', ENDED));
+    startSlew();
+    const int stops = received(":Q#");
+    // The time of the old one doesn't count
+    EXPECT_FALSE(endsWithin(std::chrono::seconds(2), 'T', ENDED));
+    EXPECT_FALSE(endsWithin(std::chrono::seconds(1), 'S', MOVING));
+    onTarget = true;
+    poll('T', ENDED);
+    expectTracking();
+    EXPECT_EQ(received(":Q#"), stops);
+    EXPECT_EQ(received(":MS#"), 2);
+}
+
+TEST_F(LX200GeminiStall, AbortEndsTheStalledSlew)
+{
+    stall();
+    driver.sendAbort();
+    for (int i = 0; i < 3; i++)
+        poll('T', ENDED);
+    expectTracking();
+    EXPECT_EQ(received(":Q#"), 1);
+}
+
+// Without a target the mount goes nowhere, and tracking is no arrival.
+TEST_F(LX200GeminiStall, RefusedSlewStaysFailed)
+{
+    onTarget = false;
+    gotoReply = '6';
+    driver.TrackState = INDI::Telescope::SCOPE_TRACKING;
+    driver.ReadScopeStatus();
+    driver.sendGoto();
+    for (int i = 0; i < 3; i++)
+        poll('T', ENDED);
+    expectFailed();
+}
+
+// The driver has stopped the first one for it.
+TEST_F(LX200GeminiStall, RefusedSlewEndsTheOneBefore)
+{
+    startMoving();
+    gotoReply = '6';
+    driver.sendGoto();
+    poll('S', ENDED);
+    expectSlewing();
+    pollWhileSlewing('T', ENDED);
+    expectFailed();
+}
+
+TEST_F(LX200GeminiStall, AbortedSlewIsStoppedUntilTheMountIsAtRest)
+{
+    startMoving();
+    abort();
+    expectStopsUntilAtRest();
+}
+
+TEST_F(LX200GeminiStall, AbortedParkIsStoppedUntilTheMountIsAtRest)
+{
+    isParking = true;
+    driver.sendSwitch("TELESCOPE_PARK", "PARK");
+    poll('S', MOVING);
+    ASSERT_EQ(driver.TrackState, INDI::Telescope::SCOPE_PARKING);
+    abort();
+    isParking = false;
+    expectStopsUntilAtRest();
+}
+
+TEST_F(LX200GeminiStall, NextMovementAfterAnAbortIsNotStopped)
+{
+    startMoving();
+    abort();
+    expectStop('S');
+    driver.sendSwitch("TELESCOPE_MOTION_NS", "MOTION_NORTH");
+    expectNoStop(std::chrono::seconds(1), 'S');
+    // The end of a manual movement needs no more than one stop
+    abort();
+    expectNoStop(std::chrono::seconds(1), 'S');
+
+    startMoving();
+    abort();
+    expectStop('S');
+    startSlew();
+    expectNoStop(std::chrono::seconds(1), 'S', MOVING);
+    expectSlewing();
 }
 
 }

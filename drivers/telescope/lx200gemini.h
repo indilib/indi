@@ -56,6 +56,7 @@ class LX200Gemini : public LX200Generic
 
         virtual bool Park()override ;
         virtual bool UnPark() override;
+        virtual bool Abort() override;
 
         virtual bool SetTrackMode(uint8_t mode) override;
         virtual bool SetTrackEnabled(bool enabled) override;
@@ -283,4 +284,32 @@ class LX200Gemini : public LX200Generic
         // Since when the mount has reported nothing but no movement during a slew, or since it was told to track.
         // Not set while it moves.
         std::chrono::steady_clock::time_point noMovementSince {};
+
+        bool hasGotoEnded();
+        double getDistanceToTarget() const;
+        // The current line of the mount's display. It tells of a stall for longer than ":Gv#".
+        std::string getDisplay();
+        // Tells an arrival from a slew that ended elsewhere, with the movement as SLEWING until that is certain. Returns
+        // false if the position can't be read.
+        bool checkGoto(bool gotoEnded, MovementState &movementState);
+        // Workaround for firmware 6.02: when a slew or park is stopped before the right ascension axis has started, the mount
+        // still starts that axis after the stop. It then moves in bursts, and the next park can get stuck. Only another stop
+        // command, sent while the axis moves, ends this. So repeat it until the mount is at rest. Full details will be posted
+        // to the Gemini mailing list.
+        void finishAbort();
+
+        // The last slew that the driver started. A failed one is shown until the next command for the mount.
+        enum class GotoState
+        {
+            NONE,
+            SLEW,
+            FLIP,
+            FAILED,
+            // Aborted, as a park can be, but not known to be at rest yet
+            STOPPING
+        };
+        GotoState gotoState { GotoState::NONE };
+        // Since when the mount has stood still, or reported that the slew has ended, away from the target or after an abort
+        std::chrono::steady_clock::time_point endedSince {};
+        std::string offTargetDisplay;
 };
