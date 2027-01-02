@@ -233,6 +233,22 @@ TARGET_LINK_LIBRARIES(test_lx200_gemini
 )
 ADD_TEST(test_lx200_gemini test_lx200_gemini)
 
+# The ZWO AM5 driver lives in indi_lx200generic as well.
+IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    ADD_EXECUTABLE(test_lx200_am5
+        ${LX200GENERIC_SOURCES}
+        test_lx200_am5.cpp
+    )
+    TARGET_COMPILE_DEFINITIONS(test_lx200_am5 PRIVATE -D_XOPEN_SOURCE=600 -D_POSIX_C_SOURCE=200809L)
+    TARGET_LINK_LIBRARIES(test_lx200_am5
+        indidriver
+        util
+        ${GTEST_BOTH_LIBRARIES}
+        ${CMAKE_THREAD_LIBS_INIT}
+    )
+    ADD_TEST(test_lx200_am5 test_lx200_am5)
+ENDIF()
+
 # The Pegasus NYX-101 driver lives in indi_lx200generic as well.
 ADD_EXECUTABLE(test_lx200_pegasus_nyx101
     ${LX200GENERIC_SOURCES}

@@ -35,7 +35,7 @@
 
 LX200AM5::LX200AM5()
 {
-    setVersion(1, 7);
+    setVersion(1, 8);
 
     setLX200Capability(LX200_HAS_PULSE_GUIDING);
 
@@ -929,9 +929,14 @@ bool LX200AM5::UnPark()
         {
             // A mount that is not latched as parked (e.g. parked by going home) refuses to unpark.
             char state = 0;
-            if (!getMountParkState(state) || state != '0')
+            if (!getMountParkState(state))
             {
-                LOGF_ERROR("Mount refused to unpark (%s).", response);
+                LOGF_ERROR("Mount refused to unpark (%s) and did not report its park state.", response);
+                return false;
+            }
+            if (state != '0')
+            {
+                LOGF_ERROR("Mount refused to unpark (%s), its park state is %c.", response, state);
                 return false;
             }
         }
@@ -1027,7 +1032,7 @@ bool LX200AM5::parkToMountPosition()
     }
 
     m_ParkMoved = false;
-    m_ParkDeadline = std::chrono::steady_clock::now() + PARK_START_TIMEOUT;
+    m_ParkDeadline = std::chrono::steady_clock::now() + PARK_STILL_TIMEOUT;
 
     LOG_INFO("Parking to the mount park position...");
     m_MountParking = sendCommand(":hP#");
@@ -1043,7 +1048,9 @@ bool LX200AM5::getMountParkState(char &state)
     if (!sendCommand(":Gps#", response))
         return false;
 
-    state = response[0];
+    // An AM5N with firmware 1.7.7, at home and not parked with :hP#, answers just "#". The protocol document does not
+    // mention an empty reply: it is taken as not parked.
+    state = response[0] == DRIVER_STOP_CHAR ? '0' : response[0];
     return true;
 }
 
@@ -1069,6 +1076,7 @@ void LX200AM5::checkMountParkState()
         TrackState = SCOPE_PARKING;
         m_MountParking = true;
         m_ParkMoved = true;
+        m_ParkDeadline = std::chrono::steady_clock::time_point::max();
         ParkSP.setState(IPS_BUSY);
         ParkSP.apply();
     }
@@ -1079,8 +1087,9 @@ void LX200AM5::checkMountParkState()
 /////////////////////////////////////////////////////////////////////////////
 void LX200AM5::updateMountPark(bool slewComplete)
 {
-    const bool slewing = !slewComplete;
-    const bool timedOut = std::chrono::steady_clock::now() > m_ParkDeadline;
+    // No deadline while the mount moves.
+    constexpr auto MOVING = std::chrono::steady_clock::time_point::max();
+    const auto now = std::chrono::steady_clock::now();
 
     char state = 0;
     // Try again on next poll.
@@ -1096,13 +1105,21 @@ void LX200AM5::updateMountPark(bool slewComplete)
 
         case '1':
             m_ParkMoved = true;
+            m_ParkDeadline = MOVING;
             break;
 
         case '0':
-            if (slewing)
+            if (!slewComplete)
+            {
                 m_ParkMoved = true;
-            else if (!m_ParkMoved && timedOut)
-                failMountPark("mount did not start moving to the park position");
+                m_ParkDeadline = MOVING;
+            }
+            else if (m_ParkDeadline == MOVING)
+                // It just stopped, and may still report that it is parked.
+                m_ParkDeadline = now + PARK_STILL_TIMEOUT;
+            else if (now > m_ParkDeadline)
+                failMountPark(m_ParkMoved ? "mount stopped without reporting that it is parked" :
+                              "mount did not start moving to the park position");
             break;
 
         default:
