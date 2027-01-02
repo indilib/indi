@@ -17,7 +17,7 @@ namespace AlignmentSubsystem
 void MapPropertiesToInMemoryDatabase::InitProperties(Telescope *pTelescope)
 {
     IUFillNumber(&AlignmentPointSetEntry[ENTRY_OBSERVATION_JULIAN_DATE],
-                 "ALIGNMENT_POINT_ENTRY_OBSERVATION_JULIAN_DATE", "Observation Julian date", "%g", 0, 60000, 0, 0);
+                 "ALIGNMENT_POINT_ENTRY_OBSERVATION_JULIAN_DATE", "Observation Julian date", "%g", 0, 1e7, 0, 0);
     IUFillNumber(&AlignmentPointSetEntry[ENTRY_RA], "ALIGNMENT_POINT_ENTRY_RA", "Right Ascension (hh:mm:ss)", "%010.6m",
                  0, 24, 0, 0);
     IUFillNumber(&AlignmentPointSetEntry[ENTRY_DEC], "ALIGNMENT_POINT_ENTRY_DEC", "Declination (dd:mm:ss)", "%010.6m",
@@ -118,7 +118,7 @@ void MapPropertiesToInMemoryDatabase::ProcessNumberProperties(Telescope *, const
     }
 }
 
-void MapPropertiesToInMemoryDatabase::ProcessSwitchProperties(Telescope *pTelescope, const char *name, ISState *states,
+bool MapPropertiesToInMemoryDatabase::ProcessSwitchProperties(Telescope *pTelescope, const char *name, ISState *states,
         char *names[], int n)
 {
     //DEBUGFDEVICE(pTelescope->getDeviceName(), INDI::Logger::DBG_DEBUG, "ProcessSwitchProperties - name(%s)", name);
@@ -250,7 +250,12 @@ void MapPropertiesToInMemoryDatabase::ProcessSwitchProperties(Telescope *pTelesc
         //  Update client
         IUResetSwitch(&AlignmentPointSetCommitV);
         IDSetSwitch(&AlignmentPointSetCommitV, nullptr);
+
+        // APPEND, INSERT, EDIT, DELETE and CLEAR change the set
+        return AlignmentPointSetCommitV.s == IPS_OK && IUFindOnSwitchIndex(&AlignmentPointSetActionV) <= CLEAR;
     }
+
+    return false;
 }
 
 void MapPropertiesToInMemoryDatabase::UpdateLocation(double latitude, double longitude, double elevation)

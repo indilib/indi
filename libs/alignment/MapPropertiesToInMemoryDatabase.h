@@ -109,7 +109,8 @@ class MapPropertiesToInMemoryDatabase : public InMemoryDatabase
         /// \param[in] states states as passed by the client
         /// \param[in] names names as passed by the client
         /// \param[in] n number of values and names pair to process.
-        void ProcessSwitchProperties(Telescope *pTelescope, const char *name, ISState *states, char *names[], int n);
+        /// \return True if a commit changed the database, so the math plugin has to be initialised again.
+        bool ProcessSwitchProperties(Telescope *pTelescope, const char *name, ISState *states, char *names[], int n);
 
         /// \brief Call this function from within the updateLocation processing path
         /// \param[in] latitude Site latitude in degrees.
